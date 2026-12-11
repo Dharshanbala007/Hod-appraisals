@@ -1,7 +1,8 @@
 // The one MySQL database of both sites: the staff site (staff fill their appraisal with their faculty code) and the leaders' site (logins:
 // HoD, Vice Principal, Principal, Secretary, officers, Super Admin). The SAME FILE is in both repositories (the tests compare them).
-// Settings in .env.local: DB_HOST, DB_PORT, DB_USER, DB_PASSWORD, DB_NAME (MySQL 8+ or MariaDB 10.5+), and for a MySQL server on another
-// machine DB_CA: its CA certificate (the PEM text; \n may stand for the line breaks), so the connection is encrypted and the server checked.
+// Settings in .env.local: DB_HOST, DB_PORT, DB_USER, DB_PASSWORD, DB_NAME (MySQL 8+, MariaDB 10.5+ or TiDB), and for a server on another
+// machine, so the connection is encrypted and the server checked: DB_SSL=1 (a certificate from a public authority, e.g. TiDB Cloud) or
+// DB_CA = the server's own CA certificate (the PEM text; \n may stand for the line breaks, e.g. Aiven).
 //
 //   accounts            the logins
 //   staff               one row per faculty member (faculty code, name, designation, department)
@@ -20,11 +21,11 @@ const crypto = require('crypto');
 const C = require('./public/config.js');
 
 const NAME = () => process.env.DB_NAME || 'nscet_appraisal';
-// the connection settings (the tests use them too). A server on another machine (DB_CA set): TLS, its certificate checked against DB_CA
-// and its host name. On this machine: plain TCP, and the server's public key (needed by MySQL 8+'s first caching_sha2_password login) may be
+// the connection settings (the tests use them too). A server on another machine (DB_SSL or DB_CA set): TLS 1.2+, its certificate and host
+// name checked (against DB_CA when given, else the public authorities). On this machine: plain TCP, and the server's public key (needed by MySQL 8+'s first caching_sha2_password login) may be
 // fetched, as there is no network on the way where it could be swapped.
 const OPTS = () => ({ host: process.env.DB_HOST, port: Number(process.env.DB_PORT || 3306), user: process.env.DB_USER, password: process.env.DB_PASSWORD,
-  ...(process.env.DB_CA ? { ssl: { ca: process.env.DB_CA.replace(/\\n/g, '\n'), rejectUnauthorized: true } } : {}),
+  ...(process.env.DB_SSL || process.env.DB_CA ? { ssl: { minVersion: 'TLSv1.2', rejectUnauthorized: true, ...(process.env.DB_CA ? { ca: process.env.DB_CA.replace(/\\n/g, '\n') } : {}) } } : {}),
   allowPublicKeyRetrieval: ['127.0.0.1', 'localhost', '::1'].includes(process.env.DB_HOST) });
 let pool;
 function db() {

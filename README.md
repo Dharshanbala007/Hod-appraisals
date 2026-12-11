@@ -97,7 +97,8 @@ each holds). `db.js`, `public/config.js` and `schema.sql` are the same files in 
    DB_PASSWORD=CHANGE-ME
    DB_NAME=nscet_appraisal
    ```
-   A MySQL server on another machine also needs `DB_CA`, its CA certificate (the PEM text), so the connection is encrypted and checked.
+   A database on another machine also needs `DB_SSL=1` (a publicly trusted certificate, e.g. TiDB Cloud) or `DB_CA` (its own CA
+   certificate, the PEM text), so the connection is encrypted and the server checked.
 5. Start (or restart) the site. `curl http://localhost:3001/healthz` must now show the database, and the first start prints the
    logins it made.
 6. Bring in the 2025-26 staff forms the staff site saved as files, once, from the staff site's folder (it only reads the files; safe to
@@ -137,4 +138,4 @@ chain, the own appraisals and the 2026-27 outcome, on the MySQL database `nscet_
 in `.env.local` needs every right on it: `GRANT ALL PRIVILEGES ON nscet_appraisal_test.* TO 'appraisal'@'localhost';`).
 
 While the forms are being validated, `FORMS_PREVIEW=1` (or a Render deploy) shows only the seven forms, filled in the browser and never saved;
-there are no logins and no API on such a copy. On Render it is the service hod-appraisals, on the same Aiven MySQL as the staff copy.
+there are no logins and no API on such a copy. On Render it is the service hod-appraisals, on the same TiDB Cloud database as the staff copy.
