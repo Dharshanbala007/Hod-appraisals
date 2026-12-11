@@ -32,7 +32,11 @@ function db() {
   if (pool) return pool;
   if (!process.env.DB_HOST) throw new Error('DB_HOST is not set: put the MySQL settings in .env.local (see README).');
   pool = require('mysql2/promise').createPool({ ...OPTS(), database: NAME(), charset: 'utf8mb4', timezone: 'Z', connectionLimit: 10 });
-  pool.pool.on('connection', c => c.query("SET time_zone = '+00:00'"));   // every time in the database is UTC
+  pool.pool.on('connection', c => {
+    c.query("SET time_zone = '+00:00'");   // every time in the database is UTC
+    // TiDB keeps a row under 6 MB unless told otherwise; proofs may be 10 MB. MySQL has no such setting: its error is ignored.
+    c.query('SET SESSION tidb_txn_entry_size_limit = 16777216', () => {});
+  });
   return pool;
 }
 // one query, prepared statements only (no SQL is ever built from typed text); SELECT -> rows, anything else -> { affectedRows, insertId }
