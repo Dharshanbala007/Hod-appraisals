@@ -1,5 +1,5 @@
-// Scoring rules + end-to-end test on a temp UPLOADS folder, a pretend staff-site UPLOADS folder and an empty test database (nscet_appraisal_test,
-// created and dropped here): logins -> staff appraisals read from the staff folder -> review chain -> own appraisals. Run: node test.js
+// Scoring rules (2025-26 and the 2026-27 criteria) + end-to-end test on an empty MySQL test database (nscet_appraisal_test, created and dropped
+// here): logins -> staff appraisals from the shared database -> review chain -> own appraisals -> 2026-27 outcome. Run: node test.js
 const assert = require('assert'), { spawn } = require('child_process'), fs = require('fs'), os = require('os'), path = require('path'), C = require('./public/config.js');
 const I = c => C.IND.find(i => i.code === c), pf = { stored: 'x' };
 // rows(code, [values...], {first row gets a proof, ...extra section data}) -> marks
@@ -151,6 +151,47 @@ assert.equal(C.reportStatus('vp', 'submitted', { submitted: 'Submitted' }), 'Sub
   assert.deepEqual(C.problemsFor(FORMS.librarian, lib), []); assert.equal(C.totals(lib, FORMS.librarian.ind).self, 98);           // A1 9 of 10, B1 9 of 10, the rest full
   lib.principal = { ind: { A2: { marks: 5, remark: 'subscription proof partial' } } };
   assert.deepEqual(C.deviation(lib, FORMS.librarian.ind).levels, [{ level: 'principal', before: 98, after: 95, change: -3, sections: ['A2'] }]); }
+
+// ---- 2026-27: one form per semester by designation; every designation totals 100 (slides 2 - 5)
+const D7 = '01-07-2026 to 05-07-2026', NUM = { pct: 95, uavg: 80, slow: 10, gained: 10, students: 30, score: 5, hours: 20, amount: 600000 };
+const best = f => f.options.reduce((a, o) => ((o.p || 0) > (a.p || 0) ? o : a), f.options[0]).l;
+// a form with every item at its maximum (a proof on each), the faculty's answers to the mandatory items
+const fullNew = (tpl, gates = { classes: 'Yes', coursefile: 'Yes', internals: 'Yes' }) => {
+  const ind = {};
+  for (const i of C.NEW[tpl]) ind[i.code] = { ...(i.pick ? { pick: best(i.pick) } : {}), rows: i.groups.flatMap(g => Array.from({ length: i.scoring.kind === 'goal' && !i.scoring.field ? 5 : 1 },
+    () => ({ g: g.id, v: Object.fromEntries(g.fields.map(f => [f.k, f.type === 'select' ? best(f) : f.type === 'number' ? String(NUM[f.k] ?? 1) : f.type === 'period' ? D7 : 'x'])) }))) };
+  for (const d of Object.values(ind)) d.rows[0].file = pf;
+  return { tpl, p1: { name: 'New Staff', designation: C.DESIGNATIONS[tpl], dept: 'CSE', courses: 'CS3591', workload: '18', duties: 'None' }, p3: { next: { dept: 'c', clg: 'd' } }, ind, gates, declared: true };
+};
+const cats = t => Object.fromEntries(Object.keys(C.CATEGORIES).map(k => [k, C.NEW[t].filter(i => i.domain === k).reduce((a, i) => a + i.max, 0)]));
+assert.deepEqual([cats('ap'), cats('app'), cats('asp'), cats('prof')], [{ I: 40, II: 15, III: 15, IV: 15, V: 15 }, { I: 30, II: 30, III: 10, IV: 15, V: 15 }, { I: 25, II: 30, III: 10, IV: 20, V: 15 }, { I: 15, II: 30, III: 10, IV: 25, V: 20 }]);
+for (const t of Object.keys(C.NEW)) { assert.equal(C.totals(fullNew(t)).self, 100, t); assert.deepEqual(C.problems(fullNew(t)), [], t); assert.equal(new Set(C.NEW[t].map(i => i.code)).size, C.NEW[t].length); }
+const NI = (tpl, code) => C.NEW[tpl].find(i => i.code === code);
+const nm = (tpl, code, rows, extra = {}) => { const d = { rows: rows.map(r => ({ g: r.g || NI(tpl, code).groups[0].id, v: r.v || r })), ...extra }; d.rows[0].file = pf; return C.score(NI(tpl, code), d).marks; };
+const crs = (pct, uavg) => ({ subject: 'CS1', ctype: 'Theory', session: 'NOV/DEC', pct: String(pct), uavg: String(uavg) });
+assert.equal(nm('ap', 'I1', [crs(95, 80), crs(80, 85)]), 15);   // one course full, one half: 20 x the average (0.75)
+assert.equal(nm('ap', 'I1', [crs(70, 65)]), 20); assert.equal(nm('ap', 'I1', [crs(70, 80)]), 0); assert.equal(nm('prof', 'I1', [crs(80, 85)]), 2.5);   // at / above the university average = full
+const slow = (n, g) => ({ g: 'res', v: { course: 'c', slow: String(n), gained: String(g) } }), part = { g: 'part', v: { event: 'e', students: '3', date: D7 } };
+assert.equal(nm('ap', 'I2', [slow(10, 9), part]), 10); assert.equal(nm('ap', 'I2', [slow(10, 8)]), 2.5); assert.equal(nm('ap', 'I2', [slow(10, 7)]), 0);   // 90% of the slow learners improved = full, 75 - 89% = half
+assert.equal(nm('ap', 'I3', [{ course: 'a', score: '4' }, { course: 'b', score: '5' }]), 4.5);                                      // feedback: the average
+assert.equal(nm('ap', 'III1', [{ name: 'a', hours: '12', date: D7 }, { name: 'b', hours: '8', date: D7 }]), 5); assert.equal(nm('ap', 'III1', [{ name: 'a', hours: '12', date: D7 }]), 2.5);   // 20 hours
+const st = (tpl, code, i) => NI(tpl, code).groups[0].fields.find(f => f.k === 'status').options[i].l;
+assert.equal(nm('ap', 'II2', [{ details: 'p', date: D7, status: st('ap', 'II2', 1) }]), 2.5);
+assert.equal(nm('asp', 'II2', [{ details: 'p', date: D7, status: st('asp', 'II2', 1) }], { pick: 'Yes (1 mark)' }), 3); assert.equal(nm('asp', 'II2', [{ details: 'p', date: D7, status: st('asp', 'II2', 0) }], { pick: 'Yes (1 mark)' }), 5);   // journal: submitted 2 / accepted 4, + 1 for the target
+const prj = (role, amount) => ({ details: 'p', role, amount: String(amount), rules: 'Yes' });
+assert.equal(nm('app', 'IV1', [prj('Co-PI', 50000)]), 5.5); assert.equal(nm('asp', 'IV1', [prj('PI', 150000)]), 7); assert.equal(nm('app', 'IV1', [prj('PI', 600000)]), 10);   // target full / half, + PI / Co-PI, within 10
+const admits = n => Array.from({ length: n }, (_, i) => ({ student: 's' + i, dept: 'CSE', reg: String(i) }));
+assert.equal(nm('ap', 'V2', admits(3)), 2.5); assert.equal(nm('ap', 'V2', admits(5)), 5); assert.equal(C.score(NI('ap', 'V2'), { rows: admits(5).map(v => ({ g: 'r', v })) }).marks, 0);   // 5 admissions; no proof = 0
+// the outcome: below 60 Falls short, 60 - 79 Meets, 80+ Exceeds with half of Category II; a mandatory item missed = Falls short
+const band = (data, notes) => C.outcome(data, notes).band, without = (data, ...codes) => ({ ...data, ind: Object.fromEntries(Object.entries(data.ind).filter(([c]) => !codes.includes(c))) });
+const F = fullNew('ap'), FA = fullNew('app');
+assert.equal(band(F), 'Exceeds'); assert.equal(C.outcome({ p1: {}, ind: {} }), null);                                               // a 2025-26 form has none
+assert.equal(band({ ...F, gates: { ...F.gates, classes: 'No' } }), 'Falls short'); assert.equal(band({ ...F, gates: { ...F.gates, classes: 'No' } }, { 'gate:classes': { answer: 'Yes' } }), 'Exceeds');   // the HoD's confirmation wins
+assert.equal(band(F, { 'gate:internals': { answer: 'No' } }), 'Falls short'); assert.equal(band(without(F, 'V2')), 'Falls short'); assert.equal(band(without(F, 'II1')), 'Falls short');   // 2 of 3 Category V items; the PhD milestone (ap)
+assert.equal(band(without(FA, 'II3', 'II4', 'II5', 'II6')), 'Meets'); assert.equal(band(without(FA, 'II4', 'II5', 'II6')), 'Exceeds'); assert.equal(band(without(FA, 'I1', 'I2', 'II3', 'II4', 'II5', 'II6')), 'Falls short');   // 80 with 10 / 30 research; 85 with 15 / 30; 55
+assert.deepEqual([C.outcome({ ...F, hod: { ind: { I1: { marks: 0 }, I2: { marks: 0 } } } }).total, band({ ...F, hod: { ind: { I1: { marks: 0 }, I2: { marks: 0 } } } })], [65, 'Meets']);   // after review
+assert.ok(C.problems({ ...F, gates: {} }).some(p => p.id === 'gates')); assert.ok(C.problems({ ...F, ind: { ...F.ind, III2: { rows: [{ g: 'r', v: { details: 'x' } }] } } }).length);   // the faculty answers the mandatory items; a started row must be finished
+
 async function authTests() {   // password hashing and the session cookie
   const A = require('./auth.js'), h = await A.hash('Secret@123');
   assert.match(h, /^scrypt\$/); assert.ok(!h.includes('Secret@123')); assert.ok(await A.check('Secret@123', h)); assert.ok(!(await A.check('secret@123', h))); assert.ok(!(await A.check('x', 'garbage')));
@@ -162,62 +203,45 @@ async function authTests() {   // password hashing and the session cookie
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
-// an empty test database: a temporary database file, or – when DB_HOST is set in .env.local – the MySQL database nscet_appraisal_test
-// (created and dropped here; that MySQL user needs rights on it)
-require('./env.js'); process.env.DB_NAME = 'nscet_appraisal_test'; process.env.DB_FILE = path.join(os.tmpdir(), `appraisal-test-${process.pid}.sqlite`);
+// an empty test database: the MySQL database nscet_appraisal_test (created and dropped here; the MySQL user in .env.local needs every right on it)
+require('./env.js'); process.env.DB_NAME = 'nscet_appraisal_test';
 const store = require('./db.js');
-const admin = () => require('mysql2/promise').createConnection({ host: process.env.DB_HOST, port: Number(process.env.DB_PORT || 3306), user: process.env.DB_USER, password: process.env.DB_PASSWORD });
-const rmFile = () => { for (const x of ['', '-wal', '-shm']) fs.rmSync(process.env.DB_FILE + x, { force: true }); };
-const freshDb = async () => { if (store.MYSQL) { const c = await admin(); await c.query('DROP DATABASE IF EXISTS nscet_appraisal_test'); await c.query('CREATE DATABASE nscet_appraisal_test CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci'); await c.end(); } else rmFile(); await store.setup(); };
-const dropDb = async () => { await store.close(); if (store.MYSQL) { const c = await admin(); await c.query('DROP DATABASE IF EXISTS nscet_appraisal_test'); await c.end(); } else rmFile(); };
-const B = 'http://localhost:3100', tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'uploads-')), staffDir = fs.mkdtempSync(path.join(os.tmpdir(), 'staff-uploads-'));
-const boot = async () => { const p = spawn('node', ['server.js'], { env: { ...process.env, PORT: 3100, UPLOADS_DIR: tmp, STAFF_UPLOADS: staffDir }, stdio: 'ignore' }); for (let i = 0; i < 160; i++) { try { if ((await fetch(B + "/healthz")).ok) break; } catch {} await new Promise(r => setTimeout(r, 250)); } return p; };   // wait until it answers
+const admin = () => require('mysql2/promise').createConnection(store.OPTS());
+const recreate = async make => { const c = await admin(); await c.query('DROP DATABASE IF EXISTS nscet_appraisal_test'); if (make) await c.query('CREATE DATABASE nscet_appraisal_test CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci'); await c.end(); };
+const B = 'http://localhost:3100', tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'uploads-'));
+const boot = async () => { const p = spawn('node', ['server.js'], { env: { ...process.env, PORT: 3100, UPLOADS_DIR: tmp }, stdio: 'ignore' }); for (let i = 0; i < 160; i++) { try { if ((await fetch(B + "/healthz")).ok) break; } catch {} await new Promise(r => setTimeout(r, 250)); } return p; };   // wait until it answers
 const j = (u, o = {}) => { if (o.json) { o.body = JSON.stringify(o.json); o.headers = { ...o.headers, 'Content-Type': 'application/json' }; } return fetch(B + u, o); };
 const pdf = Buffer.from('JVBERi0xLjQKMSAwIG9iajw8L1R5cGUvQ2F0YWxvZy9QYWdlcyAyIDAgUj4+ZW5kb2JqCjIgMCBvYmo8PC9UeXBlL1BhZ2VzL0tpZHNbMyAwIFJdL0NvdW50IDE+PmVuZG9iagozIDAgb2JqPDwvVHlwZS9QYWdlL1BhcmVudCAyIDAgUi9NZWRpYUJveFswIDAgMjAwIDIwMF0+PmVuZG9iagp0cmFpbGVyPDwvUm9vdCAxIDAgUi9TaXplIDQ+Pg==', 'base64');
 
-// ---- the staff site's UPLOADS folder, as the staff site saves it: <Name> (<code>)/2025-26/form.json + proofs. This site only reads it.
-const staffForm = (folder, data, proofs = []) => { const d = path.join(staffDir, folder, '2025-26'); fs.mkdirSync(d, { recursive: true }); for (const p of proofs) fs.writeFileSync(path.join(d, p), pdf); fs.writeFileSync(path.join(d, 'form.json'), JSON.stringify(data, null, 2)); };
-const up = { stored: 'proof A1.pdf', name: 'proof A1.pdf', mime: 'application/pdf', pages: 1 }, at = { submitted: { at: '2026-10-28T06:00:00.000Z' }, recorded: true };
+// ---- a staff appraisal as the staff site saves it in the shared database (a row with file: … gets a proof file). This site only reads its content.
+const staffForm = async (code, data, { year = '2025-26', term = '', tpl = '' } = {}) => {
+  const p1 = data.p1 || {}, row = (await store.find('staff', code, year, term)) || await store.create({ kind: 'staff', owner: code, year, term, tpl, data: { p1, ind: {} }, staff: { code, name: p1.name, designation: p1.designation, dept: p1.dept } });
+  const d = JSON.parse(JSON.stringify(data)); delete d.tpl;
+  for (const sec of Object.values(d.ind || {})) for (const r of sec.rows || []) if (r.file) r.file = await store.addFile(row.id, { name: `proof ${code}.pdf`, mime: 'application/pdf', pages: 1, buffer: pdf });
+  await store.save(row, d); return store.find('staff', code, year, term);
+};
+const at = { submitted: { at: '2026-10-28T06:00:00.000Z' }, recorded: true };
 const sample = f => f.type === 'select' ? f.options[0].l : f.type === 'period' ? '01-06-2025 to 05-06-2025' : f.type === 'number' ? String(f.max ? Math.min(f.max, 88) : 10) : 'x';
 const whole = { p1: { name: 'Dr. Test', designation: 'AP', dept: 'CSE', courses: 'CS3591', workload: '18', duties: 'None' }, declared: true, p3: { next: { dept: 'c', clg: 'd' } }, ind: {} };
 for (const ind of C.IND) whole.ind[ind.code] = { ...(ind.gate ? { gate: 'Yes' } : {}), ...(ind.pick ? { pick: ind.pick.options[0].l } : {}),
-  rows: ind.groups.map((g, gi) => ({ g: g.id, v: Object.fromEntries(g.fields.map(f => [f.k, sample(f)])), ...(gi === 0 ? { file: up } : {}) })) };
-staffForm('Dr. Test Staff (T1)', { ...whole, ...at }, ['proof A1.pdf', 'Appraisal_T1_2025-26.pdf']);                                // submitted, CSE
-staffForm('Dept Case (T2)', { p1: { name: 'Dept Case', designation: 'AP', dept: 'AI&DS' }, p3: { next: {} }, ind: {}, declared: false });   // still a draft, another department
-staffForm('Legacy Staff (L1)', { p1: { name: 'Legacy Staff', designation: 'AP', dept: 'IT' }, p3: { next: {} }, ind: {}, declared: true, ...at });
-fs.mkdirSync(path.join(staffDir, 'Broken Form (B9)', '2025-26'), { recursive: true }); fs.writeFileSync(path.join(staffDir, 'Broken Form (B9)', '2025-26', 'form.json'), '{"p1":{"na');   // being saved / broken
-fs.mkdirSync(path.join(staffDir, 'Not started (N1)')); fs.mkdirSync(path.join(staffDir, 'no code here'));
-// every file of the staff folder with its size, time and content: must be exactly the same after this site has used it
-const snap = () => { const out = {}; const walk = d => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) { out[p] = 'dir'; walk(p); } else { const s = fs.statSync(p); out[p] = `${s.size} ${s.mtimeMs} ${fs.readFileSync(p).toString('base64')}`; } } }; walk(staffDir); return out; };
+  rows: ind.groups.map((g, gi) => ({ g: g.id, v: Object.fromEntries(g.fields.map(f => [f.k, sample(f)])), ...(gi === 0 ? { file: true } : {}) })) };
+// the content the staff site saved (entries and files): must be exactly the same after the review here
+const content = async id => JSON.stringify([await store.q('SELECT code, grp, pos, fields, file_id FROM appraisal_entries WHERE appraisal_id = ? ORDER BY id', [id]),
+  await store.q('SELECT id, name, sha256 FROM files WHERE appraisal_id = ? ORDER BY id', [id]), await store.q('SELECT details, declared, self_total FROM appraisals WHERE id = ?', [id])]);
 
 (async () => {
   await authTests();
   assert.equal(fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8').replace(/\r\n/g, '\n'),
     require('child_process').execFileSync('node', ['db-setup.js', '--sql'], { cwd: __dirname, encoding: 'utf8' }));   // schema.sql = the tables db.js makes
-  { // a database made before the Super Admin (its accounts CHECK lacks 'admin', no must_change column): rebuilt on start, every login kept
-    const f = path.join(os.tmpdir(), `old-accounts-${process.pid}.sqlite`), old = new (require('node:sqlite').DatabaseSync)(f);
-    old.exec(`CREATE TABLE accounts (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL COLLATE NOCASE UNIQUE, name TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('hod','vp','principal','secretary','po','pc','librarian','pd')),
-      dept TEXT NULL, password_hash TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP); INSERT INTO accounts (username, name, role, dept, password_hash) VALUES ('oldhod', 'Old HoD', 'hod', 'CSE', 'kept')`); old.close();
-    const run = require('child_process').spawnSync('node', ['-e', `const db = require('./db.js'); db.setup().then(() => db.setup()).then(() => db.addAccount({ username: 'admin2', name: 'A', role: 'admin', passwordHash: 'h' }))
-      .then(() => db.listAccounts()).then(async a => { console.log(JSON.stringify([a.map(x => x.username + ':' + x.role + ':' + x.must_change), (await db.findAccount('oldhod')).password_hash])); await db.close(); })`],
-      { cwd: __dirname, env: { ...process.env, DB_HOST: '', DB_FILE: f }, encoding: 'utf8' });
-    assert.equal(run.stdout.trim(), JSON.stringify([['admin2:admin:1', 'oldhod:hod:0'], 'kept'])); for (const x of ['', '-wal', '-shm']) fs.rmSync(f + x, { force: true }); }
-  { // review marks saved before the Super Admin's level (the stage CHECK lacks 'admin'): the table is rebuilt, every mark kept
-    const f = path.join(os.tmpdir(), `old-marks-${process.pid}.sqlite`);
-    const run = require('child_process').spawnSync('node', ['-e', `const db = require('./db.js'), { DatabaseSync } = require('node:sqlite');
-      (async () => { await db.setup(); const r = await db.create({ kind: 'staff', owner: 'X1', year: '2025-26', folder: 'x', data: { p1: {}, ind: {} } });
-        await db.setMark(r.id, 'hod', 'A1', 5, 'by the HoD', 'h'); await db.close();
-        const raw = new DatabaseSync(process.env.DB_FILE), sql = raw.prepare("SELECT sql FROM sqlite_master WHERE name = 'review_marks'").get().sql.replace(", 'admin'", '');
-        raw.exec('PRAGMA foreign_keys = OFF; ALTER TABLE review_marks RENAME TO rm_new; ' + sql + '; INSERT INTO review_marks SELECT * FROM rm_new; DROP TABLE rm_new;'); raw.close();
-        await db.setup(); await db.setMark(r.id, 'admin', 'A1', 7, 'final', 'a');
-        console.log(JSON.stringify((await db.marksOf(r.id)).map(m => m.stage + ':' + m.marks + ':' + m.remark).sort())); await db.close(); })()`],
-      { cwd: __dirname, env: { ...process.env, DB_HOST: '', DB_FILE: f }, encoding: 'utf8' });
-    assert.equal(run.stdout.trim(), JSON.stringify(['admin:7:final', 'hod:5:by the HoD']), run.stderr); for (const x of ['', '-wal', '-shm']) fs.rmSync(f + x, { force: true }); }
-  await freshDb();
+  for (const f of ['db.js', 'public/config.js']) { const twin = path.join(__dirname, '..', 'Appraisal-web', f); if (fs.existsSync(twin)) assert.equal(fs.readFileSync(twin, 'utf8').replace(/\r\n/g, '\n'), fs.readFileSync(path.join(__dirname, f), 'utf8').replace(/\r\n/g, '\n'), f + " differs from the staff site's copy"); }
+  await recreate(true); await store.setup(); await store.setup();                                                               // safe to run again
+  const t1row = await staffForm('T1', { ...whole, ...at });                                                                     // submitted, CSE
+  await staffForm('T2', { p1: { name: 'Dept Case', designation: 'AP', dept: 'AI&DS' }, p3: { next: {} }, ind: {}, declared: false });   // still a draft, another department
+  await staffForm('L1', { p1: { name: 'Legacy Staff', designation: 'AP', dept: 'IT' }, p3: { next: {} }, ind: {}, declared: true, ...at });
   let srv = await boot();
   try {
-    const before = snap();
-    const hz = await (await j('/healthz')).json(); assert.equal(hz.staffUploads, staffDir); assert.equal(hz.staffFound, true);
+    const before = await content(t1row.id);
+    const hz = await (await j('/healthz')).json(); assert.equal(hz.ok, true); assert.match(hz.storage, /nscet_appraisal_test/);
     assert.match(await (await j('/')).text(), /review\.js/);                                                                  // the home page is the login page
     assert.equal((await j('/api/form', { method: 'POST', json: { faculty_id: 'T1', password: 'staff123' } })).status, 404);    // no staff entry here: staff use the staff site
     // ---- the administrator's account command (HoD, Vice Principal, Principal, Secretary logins)
@@ -245,25 +269,8 @@ const snap = () => { const out = {}; const walk = d => { for (const e of fs.read
     assert.match(acct(['disable', 'hodcse']), /disabled/); assert.match(acct(['add', 'hod', 'CSE', 'hodcse2', 'Second'], 'Secret@123\n'), /Added: HoD of CSE/);
     assert.match(acct(['enable', 'hodcse']), /already has an active HoD login \(hodcse2\)/);
     assert.match(acct(['add', 'librarian', 'lib1', 'Librarian One'], 'Lib@12345\n'), /Added: Librarian, Librarian One/);   // the new roles
-    // forms kept from the two-semester time, and a second copy of a proof: tidied on the next start (one form per person and year; put aside, not deleted)
-    const pf2 = (folder, files) => { const d = path.join(tmp, folder); fs.mkdirSync(d, { recursive: true }); for (const f of files) fs.writeFileSync(path.join(d, f), pdf); return folder; };
-    const fileRef = n => ({ stored: n, name: n, mime: 'application/pdf', pages: 1 });
-    await store.create({ kind: 'po', owner: 'po', year: C.YEAR, term: 'S1', folder: pf2('_leaders/Placement Officer (po)/2025-26/S1', ['offers.pdf', 'offers (2).pdf']),
-      data: { p1: { name: 'Placement Officer' }, ind: { A1: { rows: [{ g: 'r', v: { achieved: '72', target: '80', details: 'd' }, file: fileRef('offers.pdf') }] } }, tables: {}, self: {}, declared: false } });
-    await store.create({ kind: 'pd', owner: 'pd', year: C.YEAR, term: 'S1', folder: pf2('_leaders/Physical Director (pd)/2025-26/S1', ['old.pdf']),
-      data: { p1: { name: 'PD' }, ind: { A1: { rows: [{ g: 'r', v: { details: 'old' }, file: fileRef('old.pdf') }] } }, tables: {}, self: {}, declared: false } });
-    await store.create({ kind: 'pd', owner: 'pd', year: C.YEAR, term: '', folder: pf2('_leaders/Physical Director (pd)/2025-26', ['new.pdf']),
-      data: { p1: { name: 'Physical Director', employee_id: 'E7' }, ind: { A1: { rows: [{ g: 'r', v: { details: 'the newer and fuller form' }, file: fileRef('new.pdf') }] } }, tables: {}, self: {}, declared: false } });
     srv.kill(); await new Promise(r => setTimeout(r, 500)); srv = await boot();                                                   // a restart makes no login again and resets no password
     assert.equal((await store.listAccounts()).length, Auth.DEFAULT_LOGINS.length + 2);   // + hodcse2 and lib1
-    const poRows = (await store.all('po')).map(r => [r.term, r.data.ind.A1.rows[0].v.achieved]), pdRows = (await store.all('pd')).map(r => [r.term, r.data.p1.employee_id]);
-    assert.deepEqual([poRows, pdRows], [[['', '72']], [['', 'E7']]]);                                                                // one yearly form each, everything in it kept
-    const aside = path.join(tmp, '_removed', fs.readdirSync(path.join(tmp, '_removed'))[0]);
-    assert.deepEqual(fs.readdirSync(path.join(aside, 'pd pd S1')).sort(), ['form.json', 'old.pdf']);                                 // the older second form: put aside with its files
-    assert.equal(JSON.parse(fs.readFileSync(path.join(aside, 'pd pd S1', 'form.json'), 'utf8')).ind.A1.rows[0].v.details, 'old');
-    assert.ok(fs.existsSync(path.join(aside, 'unused files', '_leaders/Placement Officer (po)/2025-26/S1', 'offers (2).pdf')));   // the spare copy: put aside
-    assert.ok(fs.existsSync(path.join(tmp, '_leaders/Placement Officer (po)/2025-26/S1', 'offers.pdf')));                            // the proof in use stays
-    srv.kill(); await new Promise(r => setTimeout(r, 500)); srv = await boot(); assert.equal(fs.readdirSync(path.join(tmp, '_removed')).length, 1);   // nothing more the next time
     // ---- logins on the site
     assert.equal((await login('principal', 'wrong')).status, 401); assert.equal((await login('', '')).status, 400);
     const ok = await login('PRINCIPAL', 'Prin@12345'); assert.equal(ok.status, 200); assert.match(ok.headers.get('set-cookie'), /HttpOnly/);
@@ -282,17 +289,16 @@ const snap = () => { const out = {}; const walk = d => { for (const e of fs.read
       if ((await r.json()).mustChange) assert.equal((await call('/api/password', { method: 'POST', json: { password: p + '-own' } })).status, 200);   // first login: choose a password
       return call; };
     const hod = await as('hodcse2', 'Secret@123'), hodit = await as('hodit', 'hod@nscet'), vpc = await as('vp1', 'Vp@123456'), pr = await as('principal', 'Prin@12345'), sec = await as('sec1', 'Sec@12345');
-    // the staff appraisals come from the staff site's folder: the HoD sees the submitted ones of the department, with the staff site's details
+    // the staff appraisals of the shared database: the HoD sees the submitted ones of the department, with the staff site's details
     const list = await (await hod('/api/review/list')).json(), t1 = list.find(x => x.owner === 'T1');
     assert.ok(t1 && t1.canOpen && t1.status === 'submitted' && t1.dept === 'CSE' && t1.name === 'Dr. Test'); assert.ok(!list.some(x => x.owner === 'T2' || x.owner === 'L1'));   // own department only
     const all = await (await sec('/api/review/list')).json(), st = c => all.find(x => x.kind === 'staff' && x.owner === c);
     assert.deepEqual(['T1', 'T2', 'L1'].map(c => st(c).status), ['submitted', 'draft', 'submitted']); assert.ok(!st('T2').canOpen);   // a draft is listed but stays closed
-    assert.ok(!st('B9') && !st('N1') && all.filter(x => x.kind === 'staff').length === 3);                                     // a broken or empty folder is skipped
-    assert.equal(t1.self, C.totals({ ...whole }).self);
+    assert.equal(all.filter(x => x.kind === 'staff').length, 3); assert.equal(t1.self, C.totals({ ...whole }).self);
     assert.ok(!(await (await hodit('/api/review/list')).json()).some(x => x.owner === 'T1')); assert.equal((await hodit('/api/review/' + t1.id)).status, 404);   // another HoD
     assert.equal((await j('/api/review/' + t1.id)).status, 401);                                                                   // not logged in
     let rv = await (await hod('/api/review/' + t1.id)).json(); const self = rv.totals.self;
-    assert.deepEqual([rv.level, rv.can.edit, rv.can.proceed, rv.can.finalise, rv.totals.rows.A1.self, rv.totals.rows.E4.self, rv.data.p1.courses], ['hod', true, true, false, 15, 2, 'CS3591']);
+    assert.deepEqual([rv.level, rv.can.edit, rv.can.proceed, rv.can.finalise, rv.totals.rows.A1.self, rv.totals.rows.E4.self, rv.data.p1.courses, rv.outcome, rv.tpl], ['hod', true, true, false, 15, 2, 'CS3591', null, '']);
     assert.equal((await hod('/api/review/' + t1.id, { method: 'PUT', json: { marks: { A1: { marks: '25' } } } })).status, 400);       // above the maximum (20)
     rv = await (await hod('/api/review/' + t1.id, { method: 'PUT', json: { marks: { A1: { marks: '12', remark: 'pass % proof covers one course only' }, E4: { marks: '5', remark: 'invited talk proof added' } }, overall: 'Good year', notes: { 'check:1': { answer: 'Yes', text: 'all proofs seen' } } } })).json();
     assert.deepEqual(rv.deviation.changes.map(c => [c.level, c.code, c.before, c.after, c.change, c.remark]), [['hod', 'A1', 15, 12, -3, 'pass % proof covers one course only'], ['hod', 'E4', 2, 5, 3, 'invited talk proof added']]);
@@ -312,31 +318,32 @@ const snap = () => { const out = {}; const walk = d => { for (const e of fs.read
     assert.deepEqual(rv.deviation.levels.map(l => [l.level, l.change, l.sections.join()]), [['hod', 0, 'A1,E4'], ['vp', -1, 'A2'], ['principal', -1, 'C2']]);   // each change under whoever made it
     assert.equal(rv.deviation.overall.change, -2);
     assert.equal((await (await pr('/api/review/' + t1.id + '/finalise', { method: 'POST' })).json()).status, 'finalised');
-    assert.equal((await (await hod('/api/review/list')).json()).find(x => x.id === t1.id).status, 'finalised');                     // a later list (the staff folder read again) keeps the review status
+    assert.equal((await (await hod('/api/review/list')).json()).find(x => x.id === t1.id).status, 'finalised');
     assert.equal((await pr('/api/review/' + t1.id, { method: 'PUT', json: { marks: { A1: { marks: '9' } } } })).status, 403);         // finalised: locked for the Principal / VP
     rv = await (await sec('/api/review/' + t1.id, { method: 'PUT', json: { marks: { A1: { marks: '13', remark: 'second proof found' } } } })).json();   // the Secretary still can
     assert.equal(rv.totals.rows.A1.final, 13); assert.equal((await (await sec('/api/review/list')).json()).find(x => x.id === t1.id).final, rv.totals.final);
-    // the proofs open from the staff site's folder (only files the form refers to, only for who may see it)
-    const proof = await hod(`/api/review/${t1.id}/file/${encodeURIComponent('proof A1.pdf')}`); assert.equal(proof.status, 200); assert.ok(Buffer.from(await proof.arrayBuffer()).equals(pdf));
-    assert.equal((await hodit(`/api/review/${t1.id}/file/${encodeURIComponent('proof A1.pdf')}`)).status, 404);
-    assert.equal((await hod(`/api/review/${t1.id}/file/${encodeURIComponent('Appraisal_T1_2025-26.pdf')}`)).status, 404); assert.equal((await hod(`/api/review/${t1.id}/file/..%2F..%2Fform.json`)).status, 404);
+    // the proofs open from the database (only files of that appraisal, only for who may see it)
+    const pid = rv.data.ind.A1.rows[0].file.stored, proof = await hod(`/api/review/${t1.id}/file/${pid}`);
+    assert.equal(proof.status, 200); assert.ok(Buffer.from(await proof.arrayBuffer()).equals(pdf)); assert.match(proof.headers.get('content-type'), /pdf/);
+    assert.equal((await hodit(`/api/review/${t1.id}/file/${pid}`)).status, 404);
+    for (const bad of ['999999', '..%2F..%2Fform.json', 'abc']) assert.equal((await hod(`/api/review/${t1.id}/file/${bad}`)).status, 404);
     const log = (await (await sec(`/api/review/${t1.id}/log`)).json()).map(x => `${x.who} ${x.action} ${x.detail}`).join('\n');
     assert.match(log, /hodcse2 marks \(HoD\) A1: 15 -> 12/); assert.match(log, /hodcse2 proceed/); assert.match(log, /principal finalise/); assert.match(log, /sec1 marks \(Secretary\) A1: 12 -> 13/);
-    assert.deepEqual(snap(), before);                                                                                              // the staff site's folder is untouched: nothing written, nothing added
+    assert.equal(await content(t1row.id), before);                                                                                  // the staff member's entries and files are untouched by the review
     // what the staff site does later shows up here: a draft is submitted, a new staff member starts, a form is reopened by its administrator
-    staffForm('Dept Case (T2)', { p1: { name: 'Dept Case', designation: 'Professor', dept: 'AI&DS' }, p3: { next: {} }, ind: {}, declared: true, ...at });
-    staffForm('New Staff (N2)', { p1: { name: 'New Staff', designation: 'AP', dept: 'CSE' }, p3: { next: {} }, ind: {}, declared: false });
-    const { submitted, ...reopened } = { ...whole, ...at }; staffForm('Dr. Test Staff (T1)', reopened, ['proof A1.pdf']);
+    await staffForm('T2', { p1: { name: 'Dept Case', designation: 'Professor', dept: 'AI&DS' }, p3: { next: {} }, ind: {}, declared: true, ...at });
+    await staffForm('N2', { p1: { name: 'New Staff', designation: 'AP', dept: 'CSE' }, p3: { next: {} }, ind: {}, declared: false });
+    const { submitted, ...reopened } = { ...whole, ...at }; await staffForm('T1', reopened);
     const later = await (await sec('/api/review/list')).json(), lt = c => later.find(x => x.kind === 'staff' && x.owner === c);
     assert.deepEqual([lt('T2').status, lt('T2').designation, lt('N2').status, lt('T1').status], ['submitted', 'Professor', 'draft', 'draft']);
-    staffForm('Dr. Test Staff (T1)', { ...whole, ...at }, ['proof A1.pdf']); assert.equal((await (await hod('/api/review/list')).json()).find(x => x.id === t1.id).status, 'submitted');
+    await staffForm('T1', { ...whole, ...at }); assert.equal((await (await hod('/api/review/list')).json()).find(x => x.id === t1.id).status, 'submitted');
     assert.equal((await (await hod('/api/review/' + t1.id)).json()).levels.hod.ind.A1.marks, 12);                                  // submitted again: the review marks were kept
     // ---- own appraisals: every form is one per academic year; the Principal's is reviewed by the Secretary only
     const { FORMS } = require('./public/forms.js'), fill = async (call, base, form) => {
       await call(base + '/open', { method: 'POST' }); const body = { p1: {}, ind: {}, tables: {}, self: {}, declared: true };
       for (const f of form.p1) body.p1[f.k] = f.type === 'date' ? '01-06-2020' : f.type === 'period' ? '01-06-2025 to 31-05-2026' : f.type === 'select' ? f.options[0] : 'x';
       for (const i of form.ind) {
-        const fd = new FormData(); fd.append('code', i.code); fd.append('file', new Blob([pdf], { type: 'application/pdf' }), i.code + '.pdf');
+        const fd = new FormData(); fd.append('code', i.code); fd.append('file', new Blob([Buffer.concat([pdf, Buffer.from('% ' + i.code)])], { type: 'application/pdf' }), i.code + '.pdf');
         const file = await (await call(base + '/upload', { method: 'POST', body: fd })).json(), g = i.groups[0];
         body.ind[i.code] = { ...(i.pick ? { pick: i.pick.options[0].l } : {}), rows: [{ g: g.id, v: Object.fromEntries(g.fields.map(f => [f.k, f.type === 'select' ? f.options[0].l : f.type === 'number' ? '9' : 'x'])), file }] };
       }
@@ -349,16 +356,20 @@ const snap = () => { const out = {}; const walk = d => { for (const e of fs.read
     assert.ok(prRow && prRow.canOpen); assert.ok(!(await (await vpc('/api/review/list')).json()).some(x => x.kind === 'principal')); assert.equal((await pr('/api/review/' + prRow.id)).status, 404);   // not the VP, not the Principal
     assert.equal(prRow.self, C.totals(prBody, FORMS.principal.ind).self);                                                          // the list total uses the Principal's own form
     assert.equal((await pr('/api/my/year', { method: 'PUT', json: prBody })).status, 409);                                           // submitted: locked
+    const prFile = prBody.ind[FORMS.principal.ind[0].code].rows[0].file; assert.equal((await pr(`/api/my/year/file/${prFile.stored}`)).status, 200);   // own proof opens
+    assert.equal((await sec(`/api/review/${prRow.id}/file/${prFile.stored}`)).status, 200); assert.equal((await sec(`/api/review/${t1.id}/file/${prFile.stored}`)).status, 404);   // a file only opens under its own appraisal
     // the extra Placement Co-ordinators: their own login (one-time password <username>@nscet) and their own Placement Co-ordinator form
     const pc2 = await as('Pc2', 'pc2@nscet'), pc2My = await (await pc2('/api/my')).json();
     assert.deepEqual([pc2My.user.username, pc2My.form.kind, pc2My.form.title, pc2My.items.map(x => x.term).join()], ['pc2', 'pc', FORMS.pc.title, 'year']);
     await pc2('/api/my/year/open', { method: 'POST' }); assert.equal((await (await pc2('/api/my/year')).json()).kind, 'pc');
     assert.deepEqual((await (await pc2('/api/my')).json()).items.map(x => x.term), ['year']); assert.equal((await pc2('/api/my/year/open', { method: 'POST' })).status, 200);   // opening again: still one form
     assert.equal((await store.all('pc')).filter(r => r.owner === 'pc2').length, 1);
-    // the same proof chosen again (after logging out and in, or after a failed save) reuses the stored copy; a different file with the same name does not
+    // the same proof chosen again (after logging out and in, or after a failed save) reuses the stored copy; the same bytes under another name,
+    // or another file under the same name, do not (each entry keeps its own name)
     const upPc = async (name, buf) => { const fd = new FormData(); fd.append('code', 'A1'); fd.append('file', new Blob([buf], { type: 'application/pdf' }), name); return (await pc2('/api/my/year/upload', { method: 'POST', body: fd })).json(); };
-    const u1 = await upPc('drive.pdf', pdf), u2 = await upPc('drive.pdf', pdf), u3 = await upPc('drive.pdf', Buffer.concat([pdf, Buffer.from('\n% other')]));
-    assert.deepEqual([u1.stored, u2.stored, u3.stored], ['drive.pdf', 'drive.pdf', 'drive (2).pdf']);
+    const u1 = await upPc('drive.pdf', pdf), u2 = await upPc('drive.pdf', pdf), u4 = await upPc('drive (copy).pdf', pdf), u3 = await upPc('drive.pdf', Buffer.concat([pdf, Buffer.from('\n% other')]));
+    assert.ok(u1.stored === u2.stored && u4.stored !== u1.stored && u3.stored !== u1.stored && u3.name === 'drive.pdf');
+    assert.deepEqual((await store.q('SELECT name FROM files WHERE id IN (?, ?) ORDER BY id', [Number(u1.stored), Number(u4.stored)])).map(f => f.name), ['drive.pdf', 'drive (copy).pdf']);
     assert.equal((await store.find('pc', 'pc2', C.YEAR)).owner, 'pc2'); assert.equal(await store.find('pc', 'pc3', C.YEAR), null);   // each PC has an appraisal of their own
     const lib = await as('lib1', 'Lib@12345'), mineLib = await (await lib('/api/my')).json();
     assert.deepEqual(mineLib.items.map(x => x.term + ':' + x.status), ['year:not started']); assert.equal((await lib('/api/my/S1/open', { method: 'POST' })).status, 404);   // no semesters
@@ -376,7 +387,7 @@ const snap = () => { const out = {}; const walk = d => { for (const e of fs.read
     const hodRow = (await (await pr('/api/review/list')).json()).find(x => x.kind === 'hod' && x.owner === 'hodcse2'); assert.ok(hodRow && hodRow.status === 'submitted' && hodRow.self === 0 && hodRow.term === '');
     // ---- the dashboards: a HoD gets their own department only, whatever is asked; the VP, Principal and Secretary any department or the college
     const dh = await (await hod('/api/dashboard?d=IT')).json();
-    assert.deepEqual([dh.scope, dh.dept, dh.count], ['dept', 'CSE', 1]);                                                             // T1 only: N2 is still a draft
+    assert.deepEqual([dh.scope, dh.dept, dh.count, dh.newYear], ['dept', 'CSE', 1, false]);                                         // T1 only: N2 is still a draft
     assert.equal(dh.sections.find(s => s.code === 'A1').avg, 13); assert.equal(dh.domains.length, 5);                               // final marks (the Secretary's 13)
     assert.equal(dh.results.passPct, 88); assert.deepEqual(dh.designations.map(x => [x.name, x.count]), [['Assistant Professor', 1]]);   // 'AP' grouped
     assert.equal(dh.work.find(w => w.label === 'FDP / STTP attended').value, 1); assert.ok(dh.strongest.length && dh.weakest.length);
@@ -445,29 +456,54 @@ const snap = () => { const out = {}; const walk = d => { for (const e of fs.read
     assert.equal((await ad('/api/admin/logins/admin/active', { method: 'POST', json: { active: false } })).status, 400);                  // not your own login
     assert.equal((await ad('/api/admin/logins/hodcse/active', { method: 'POST', json: { active: true } })).status, 409);                   // CSE already has hodcse2
     assert.equal((await ad('/api/admin/logins/nobody/password', { method: 'POST', json: { password: 'Whatever-123' } })).status, 404);
-    // ---- the Super Admin deletes a duplicate: gone for every login (lists, dashboards, report); a staff one stays deleted, the staff folder untouched
+    // ---- the Super Admin deletes a duplicate: gone for every login (lists, dashboards, report); a staff one is only marked, and can be restored
     const t2 = (await (await ad('/api/review/list')).json()).find(x => x.kind === 'staff' && x.owner === 'T2'), delA = id => ad(`/api/review/${id}/delete`, { method: 'POST' });
     const dashBefore = (await (await sec('/api/dashboard')).json()).count;
     assert.equal((await sec(`/api/review/${t2.id}/delete`, { method: 'POST' })).status, 403);                                       // only the Super Admin
     assert.equal((await delA(t2.id)).status, 200);
-    for (const call of [ad, sec, vpc, pr]) assert.ok(!(await (await call('/api/review/list')).json()).some(x => x.id === t2.id));   // not in any list, also after the staff folder is read again
+    for (const call of [ad, sec, vpc, pr]) assert.ok(!(await (await call('/api/review/list')).json()).some(x => x.id === t2.id));
     assert.equal((await sec('/api/review/' + t2.id)).status, 404); assert.equal((await ad('/api/review/' + t2.id)).status, 404);
     assert.equal((await (await sec('/api/dashboard')).json()).count, dashBefore - 1); assert.ok(!(await (await ad('/api/dashboard?d=AI%26DS')).json()).count);
-    assert.ok(fs.existsSync(path.join(staffDir, 'Dept Case (T2)', '2025-26', 'form.json')));                                         // the staff site's files are not touched
+    assert.ok((await store.byId(t2.id)).removed);                                                                                   // still in the database, marked
     const gone = await (await ad('/api/admin/deleted')).json(); assert.deepEqual(gone.map(g => [g.owner, g.removed_by]), [['T2', 'admin']]);
     assert.equal((await sec('/api/admin/deleted')).status, 403);
     assert.equal((await ad(`/api/admin/deleted/${t2.id}/restore`, { method: 'POST' })).status, 200);                                   // restored: back everywhere
     assert.ok((await (await sec('/api/review/list')).json()).some(x => x.id === t2.id)); assert.equal((await (await sec('/api/dashboard')).json()).count, dashBefore);
     assert.equal((await ad(`/api/admin/deleted/${t2.id}/restore`, { method: 'POST' })).status, 404);
-    // a leader's appraisal: taken out with its marks; content and files put aside; the owner can start a new one
-    const pcRow = await store.find('pc', 'pc2', C.YEAR), pcDir = path.join(tmp, pcRow.folder);
+    // a leader's appraisal: taken out of the database with its entries, files and marks; the owner can start a new one
+    const pcRow = await store.find('pc', 'pc2', C.YEAR);
     assert.equal((await delA(pcRow.id)).status, 200); assert.equal(await store.find('pc', 'pc2', C.YEAR), null);
-    assert.ok(!fs.existsSync(path.join(pcDir, 'drive.pdf')));
-    const bin = fs.readdirSync(path.join(tmp, '_removed')).map(d => path.join(tmp, '_removed', d, 'pc pc2 deleted')).find(d => fs.existsSync(d));
-    assert.ok(bin && fs.existsSync(path.join(bin, 'form.json')) && fs.existsSync(path.join(bin, 'drive.pdf')));
+    assert.equal((await store.q('SELECT COUNT(*) AS n FROM files WHERE appraisal_id = ?', [pcRow.id]))[0].n, 0);
     assert.deepEqual((await (await pc2('/api/my')).json()).items.map(x => x.term + ':' + x.status), ['year:not started']);
     assert.equal((await pc2('/api/my/year/open', { method: 'POST' })).status, 200);
     assert.match((await store.auditOf(t2.id)).map(x => x.who + ' ' + x.action).join('\n'), /admin deleted[\s\S]*admin restored/);
-    console.log('OK – scoring rules, logins, staff appraisals read from the staff folder (untouched), review chain, own appraisals, report PDF, dashboards, Super Admin, delete');
-  } finally { srv.kill(); fs.rmSync(tmp, { recursive: true, force: true }); fs.rmSync(staffDir, { recursive: true, force: true }); await dropDb().catch(e => console.error('could not drop the test database:', e.message)); }
+    // ---- 2026-27: one form per semester by designation; the outcome; the HoD confirms the faculty's answers; the year = the average of the semesters
+    const S1 = { year: '2026-27', term: 'S1' };
+    const n7 = await staffForm('N7', { ...fullNew('ap'), ...at }, { ...S1, tpl: 'ap' });
+    const n8 = await staffForm('N8', { ...fullNew('asp', { classes: 'No', coursefile: 'Yes', internals: 'Yes' }), p1: { ...fullNew('asp').p1, name: 'Assoc Prof' }, ...at }, { ...S1, tpl: 'asp' });
+    assert.ok(!(await (await hod('/api/review/list')).json()).some(x => x.owner === 'N7'));                                         // the default list: 2025-26
+    const l7 = await (await hod('/api/review/list?p=2026-27-S1')).json();
+    assert.deepEqual(l7.map(x => [x.owner, x.outcome, x.self]).sort(), [['N7', 'Exceeds', 100], ['N8', 'Falls short', 100]]);
+    let r7 = await (await hod('/api/review/' + n7.id)).json();
+    assert.deepEqual([r7.tpl, r7.period, r7.designation, r7.totals.self, r7.outcome.band, r7.annual.avg], ['ap', '2026–27 Odd semester', C.DESIGNATIONS.ap, 100, 'Exceeds', 100]);
+    assert.ok(r7.noteList.some(n => n.key === 'gate:classes') && r7.outcome.gates.some(g => g.key === 'phd'));                    // the PhD milestone: Assistant Professors (non-PhD) only
+    r7 = await (await hod('/api/review/' + n7.id, { method: 'PUT', json: { marks: { I1: { marks: '10', remark: 'one course below 75%' }, I2: { marks: '12.5', remark: 'no achievement proof' } } } })).json();
+    assert.deepEqual([r7.totals.final, r7.outcome.band, r7.totals.rows.I2.final], [87.5, 'Exceeds', 12.5]);                       // half marks kept to the second decimal
+    let r8 = await (await hod('/api/review/' + n8.id)).json(); assert.deepEqual([r8.outcome.band, r8.outcome.missed.length, r8.outcome.gates.some(g => g.key === 'phd')], ['Falls short', 1, false]);
+    r8 = await (await hod('/api/review/' + n8.id, { method: 'PUT', json: { notes: { 'gate:classes': { answer: 'Yes', text: 'attendance register: 84%' } } } })).json();
+    assert.equal(r8.outcome.band, 'Exceeds');                                                                                       // the HoD's confirmation wins over the faculty's answer
+    assert.equal((await (await hod('/api/review/list?p=2026-27-S1')).json()).find(x => x.owner === 'N8').outcome, 'Exceeds');        // the list follows
+    await staffForm('N7', { p1: fullNew('ap').p1, ind: {}, declared: true, ...at }, { year: '2026-27', term: 'S2', tpl: 'ap' });   // the even semester (an empty one)
+    r7 = await (await hod('/api/review/' + n7.id)).json(); assert.deepEqual([r7.annual.S1, r7.annual.S2, r7.annual.avg], [87.5, 0, 43.8]);
+    const dn = await (await hod('/api/dashboard?p=2026-27-S1')).json();
+    assert.deepEqual([dn.newYear, dn.count, dn.domains.map(d => d.key).join(), dn.results.code, dn.outcomes.map(o => o.label + ':' + o.value).join()], [true, 2, 'I,II,III,IV,V', 'I1', 'Falls short:0,Meets:0,Exceeds:2']);
+    const dcn = await (await vpc('/api/dashboard?p=2026-27-S1')).json(); assert.deepEqual([dcn.scope, dcn.count, dcn.sections.length], ['college', 2, 5]);
+    const rn = await hod('/api/review/report.pdf?kind=staff&p=2026-27-S1'); assert.equal(rn.status, 200); assert.match(rn.headers.get('content-disposition'), /Appraisal-Report-Staff-CSE-2026-27-S1\.pdf/);
+    for (const [call, q] of [[hod, ''], [vpc, ''], [vpc, '&d=CSE']]) assert.equal((await call('/api/dashboard.pdf?p=2026-27-S1' + q)).status, 200);
+    // the Render copy (RENDER / FORMS_PREVIEW): only the seven-form preview, no logins, no API
+    srv.kill(); await new Promise(r => setTimeout(r, 500)); process.env.FORMS_PREVIEW = '1'; srv = await boot(); delete process.env.FORMS_PREVIEW;
+    const home = await fetch(B + '/', { redirect: 'manual' }); assert.equal(home.status, 302); assert.equal(home.headers.get('location'), '/preview.html');
+    assert.equal((await fetch(B + '/preview.html')).status, 200); assert.equal((await login('admin', 'Admin@1234')).status, 404); assert.equal((await j('/api/me')).status, 404);
+    console.log('OK – scoring rules (2025-26 and 2026-27), logins, staff appraisals from the shared database (content untouched), review chain, own appraisals, report PDF, dashboards, Super Admin, delete, 2026-27 outcome, preview mode');
+  } finally { srv.kill(); fs.rmSync(tmp, { recursive: true, force: true }); await store.close().catch(() => {}); await recreate(false).catch(e => console.error('could not drop the test database:', e.message)); }
 })().catch(e => { console.error(e); process.exit(1); });

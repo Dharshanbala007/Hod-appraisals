@@ -5,13 +5,18 @@ Physical Director**, separate from the staff site (facultysa.nscet.org).
 
 - Each role logs in and fills **its own appraisal** (HoD form per semester, VP / Principal per year, the four officer forms per semester).
   The HoD form has nothing compulsory: a section left empty gets 0 marks.
-- **Staff appraisals** are read from the staff site's `UPLOADS` folder on the same server (`<Name> (<code>)/2025-26/form.json` and the
-  proofs). This site only reads that folder; it never writes to it, and it never touches the Google Sheet.
+- **Staff appraisals** come from the MySQL database this site shares with the staff site. The staff site writes them; this site only
+  reads their entries and proofs and adds the review marks. It never touches the Google Sheet.
 - **Review**: HoD → Vice Principal / Principal → Secretary, with marks and remarks per section, the deviation, Proceed / Finalise, and an
   audit log. The HoD sees the submitted staff appraisals of their department.
+- **From 2026-27** a staff appraisal is one form per semester, by designation (Assistant Professor non-PhD / with PhD, Associate
+  Professor, Professor), in five categories totalling 100. The review page shows the **outcome**: below 60 Falls short, 60–79 Meets,
+  80 and above Exceeds (with half of the Category II marks), and Falls short whenever a mandatory item is missed. The faculty answers
+  the mandatory items and the HoD confirms them in the checklist; the year figure is the average of the submitted semesters. The
+  **Period** picker on the lists, reports and dashboards switches between 2025-26 and the semesters.
 
-Logins, own appraisals and review marks are kept in a database: **MySQL / MariaDB** on the server (see [Database](#database-on-the-server)),
-or, without database settings, a file `UPLOADS/appraisal.sqlite` (needs Node 22.13 or newer; fine for trying it out).
+Everything is kept in **MySQL** (see [Database](#database-on-the-server)): the logins, every appraisal with its entries and proof files,
+the review marks and the audit log.
 
 ## Install on the college server (beside the staff site)
 
@@ -22,17 +27,16 @@ cd /var/www/hod-appraisals && npm install --omit=dev
 
 Set up the [database](#database-on-the-server), then run `node server.js`. The first start creates any missing tables and prints the
 logins it made. Stop it (Ctrl+C) and run it as a service, as the staff site is, for
-example `pm2 start server.js --name hod-appraisals`. The user that runs it must be able to **read** `/var/www/appraisal-web/UPLOADS`.
+example `pm2 start server.js --name hod-appraisals`.
 
 Settings (environment variables, all optional):
 
 | Setting | Default | |
 |---|---|---|
-| `STAFF_UPLOADS` | `../appraisal-web/UPLOADS` | the staff site's UPLOADS folder (read only) |
 | `PORT` | `3001` | |
-| `UPLOADS_DIR` | `./UPLOADS` | this site's own files: database, proofs of the HoD / VP / Principal / officer forms |
+| `UPLOADS_DIR` | `./UPLOADS` | holds only the key that signs the login cookies |
 
-Check: `curl http://localhost:3001/healthz` must show `"ok":true` and `"staffFound":true`.
+Check: `curl http://localhost:3001/healthz` must show `"ok":true` and the database name.
 
 ### The address: appraisal.nscet.org
 
@@ -63,8 +67,10 @@ Open https://appraisal.nscet.org: the login page must appear. Logins then get a 
 
 ## Database on the server
 
-Do this once, before the first start. The tables are in [`schema.sql`](schema.sql): `accounts`, `appraisals`, `review_marks`,
-`review_notes`, `audit_log` (the comments at its top say what each holds).
+Do this once, before the first start. **Both sites use this one database** (the same `.env.local` settings go in
+`/var/www/appraisal-web` too). The tables are in [`schema.sql`](schema.sql): `accounts`, `staff`, `appraisals`, `appraisal_sections`,
+`appraisal_entries`, `files` (the proof files themselves), `review_marks`, `review_notes`, `audit_log` (the comments at its top say what
+each holds). `db.js`, `public/config.js` and `schema.sql` are the same files in both repositories; the tests check that they match.
 
 1. A database server. Check with `mysql --version`; if there is none, install MariaDB (MySQL-compatible):
    ```bash
@@ -91,11 +97,15 @@ Do this once, before the first start. The tables are in [`schema.sql`](schema.sq
    DB_PASSWORD=CHANGE-ME
    DB_NAME=nscet_appraisal
    ```
-5. Start (or restart) the site. `curl http://localhost:3001/healthz` must now show `"storage":"mysql"`, and the first start prints the
+   A MySQL server on another machine also needs `DB_CA`, its CA certificate (the PEM text), so the connection is encrypted and checked.
+5. Start (or restart) the site. `curl http://localhost:3001/healthz` must now show the database, and the first start prints the
    logins it made.
+6. Bring in the 2025-26 staff forms the staff site saved as files, once, from the staff site's folder (it only reads the files; safe to
+   run again, a faculty code already in the database is skipped): `cd /var/www/appraisal-web && node db-import.js UPLOADS`.
 
-Backups: the database (`mysqldump -u appraisal -p nscet_appraisal > hod-appraisals-$(date +%F).sql`) and the folder
-`/var/www/hod-appraisals/UPLOADS` (the proofs of the HoD / VP / Principal / officer forms). The staff files stay with the staff site.
+Backups: the database only, since every proof file is inside it (`mysqldump -u appraisal -p nscet_appraisal > appraisal-$(date +%F).sql`).
+Deleting a HoD / VP / Principal / officer appraisal (Super Admin) removes it from the database with its files; a deleted staff appraisal
+is only marked and can be restored.
 
 If the tables in `db.js` change, make the file again with `node db-setup.js --sql > schema.sql` (`node test.js` fails until they match).
 
@@ -122,7 +132,9 @@ node accounts.js disable hodcse
 
 ## Tests
 
-`node test.js` – scoring rules, logins, staff appraisals read from a pretend staff folder (checked untouched), the review chain and the
-own appraisals, on a temporary database.
+`node test.js` – scoring rules (2025-26 and 2026-27), logins, staff appraisals (their content checked untouched by the review), the review
+chain, the own appraisals and the 2026-27 outcome, on the MySQL database `nscet_appraisal_test`, which it creates and drops (the MySQL user
+in `.env.local` needs every right on it: `GRANT ALL PRIVILEGES ON nscet_appraisal_test.* TO 'appraisal'@'localhost';`).
 
-While the forms are being validated, `FORMS_PREVIEW=1` (or a Render deploy) shows only the seven forms, filled in the browser and never saved.
+While the forms are being validated, `FORMS_PREVIEW=1` (or a Render deploy) shows only the seven forms, filled in the browser and never saved;
+there are no logins and no API on such a copy. On Render it is the service hod-appraisals, on the same Aiven MySQL as the staff copy.

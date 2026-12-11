@@ -12,7 +12,11 @@ const LV = { self: 'Self (calculated)', ...Object.fromEntries(C.LEVELS.map(l => 
 const REVIEWER = { hod: 'Vice Principal / Principal', vp: 'Principal', principal: 'Secretary', po: 'Vice Principal / Principal', pc: 'Vice Principal / Principal', librarian: 'Vice Principal / Principal', pd: 'Vice Principal / Principal' };
 const SUPPORT = ['po', 'pc', 'librarian', 'pd'], NO_SUM = /pct|highest|average/;
 const STAFF_P1 = [['name', 'Name'], ['designation', 'Designation'], ['dept', 'Department'], ['workload', 'Workload (hrs/week)'], ['courses', 'Courses handled'], ['duties', 'Other approved duties']].map(([k, label]) => ({ k, label }));
-const formOf = kind => (kind === 'staff' ? { kind, ind: C.IND, domains: C.DOMAINS, p1: STAFF_P1 } : FM[kind]);
+const formOf = (kind, data = {}) => (kind === 'staff' ? { kind, ind: C.indOf(data), domains: C.domainsOf(data), p1: STAFF_P1 } : FM[kind]);   // a staff form follows its period and designation
+// the period the lists, reports and dashboards show: the staff forms of that period, the leaders' forms of its year (kept in this browser)
+let PER = C.periodById(localStorage.getItem('period')) || C.PERIODS[0];
+const pq = () => 'p=' + encodeURIComponent(PER.id), NEWY = () => C.isNewYear(PER.year);
+const periodPick = () => `<label class="dsel" style="margin:0">Period <select data-period>${C.PERIODS.map(p => `<option value="${p.id}" ${p.id === PER.id ? 'selected' : ''}>${esc(p.label)}</option>`).join('')}</select></label>`;
 const chg = n => (n > 0 ? '+' + r1(n) : n < 0 ? '−' + r1(-n) : '0');
 const cls = n => (n > 0 ? 'up' : n < 0 ? 'down' : '');
 const at = s => (s ? C.when(/T|Z$/.test(s) ? s : s.replace(' ', 'T') + 'Z') : '');   // database times are UTC
@@ -83,13 +87,16 @@ const TABS = () => [
 ].filter(Boolean);
 async function home(tab, dept) {
   const tabs = TABS(); if (!tabs.some(t => t[0] === tab)) tab = tabs[0][0];
-  const body = tab === 'my' ? await myTab() : tab === 'dash' ? await dashTab(dept) : tab === 'logins' ? await loginsTab() : listTab(tab, await api('/api/review/list'), dept);
+  const body = tab === 'my' ? await myTab() : tab === 'dash' ? await dashTab(dept) : tab === 'logins' ? await loginsTab() : listTab(tab, await api('/api/review/list?' + pq()), dept);
   LAST = location.hash || '#';
   app.onclick = app.oninput = app.onchange = null;
-  app.innerHTML = userline() + `<nav class="tabs">${tabs.map(([id, l]) => `<a href="#t=${id}" class="${id === tab ? 'on' : ''}">${esc(l)}</a>`).join('')}</nav>` + body;
+  app.innerHTML = userline() + `<nav class="tabs">${tabs.map(([id, l]) => `<a href="#t=${id}" class="${id === tab ? 'on' : ''}">${esc(l)}</a>`).join('')}</nav>` + (['my', 'logins'].includes(tab) ? '' : `<div class="dhead">${periodPick()}</div>`) + body;
   if (tab === 'logins') loginsWire();
   else if (ME.role === 'admin' && !['my', 'dash'].includes(tab)) app.onclick = e => { const b = e.target.closest('[data-del]'); if (b) deleteAppraisal(b).then(ok => ok && route()).catch(fail); };
-  if (tab === 'dash') app.onchange = e => { if (e.target.matches('[data-dash]')) go('#t=dash' + (e.target.value ? '&d=' + encodeURIComponent(e.target.value) : '')); };
+  app.onchange = e => {
+    if (e.target.matches('[data-period]')) { PER = C.periodById(e.target.value) || PER; localStorage.setItem('period', PER.id); route(); }
+    else if (tab === 'dash' && e.target.matches('[data-dash]')) go('#t=dash' + (e.target.value ? '&d=' + encodeURIComponent(e.target.value) : ''));
+  };
 }
 async function myTab() {
   const my = await api('/api/my');
@@ -102,14 +109,14 @@ async function myTab() {
 const delBtn = x => `<button class="alt danger" data-del="${x.id}" data-kind="${esc(x.kind)}" data-what="${esc(x.owner + (x.name ? ' – ' + x.name : ''))}">Delete</button>`;
 async function deleteAppraisal(b) {
   const staff = b.dataset.kind === 'staff', what = b.dataset.what;
-  if (!confirm(staff ? `Delete the staff appraisal of ${what}?\n\nIt disappears from every list, report and dashboard, for every login. The staff site's files are not touched, and you can restore it from Logins → Deleted staff forms.`
-    : `Delete the appraisal of ${what}?\n\nIt is removed with its review marks from every list, report and dashboard. Its content and files are kept on the server in UPLOADS/_removed, and its owner can start a new form.`)) return false;
+  if (!confirm(staff ? `Delete the staff appraisal of ${what}?\n\nIt disappears from every list, report and dashboard, for every login. It stays in the database, and you can restore it from Logins → Deleted staff forms.`
+    : `Delete the appraisal of ${what}?\n\nIt is removed for good with its entries, proof files and review marks, from every list, report and dashboard. Its owner can start a new form.`)) return false;
   await api(`/api/review/${b.dataset.del}/delete`, { method: 'POST' });
   return true;
 }
 const listTable = rows => (rows.length ? `<div class="scroll"><table><tr><th>Code</th><th>Name</th><th>Period</th><th>Status</th><th>Self</th><th>Final</th><th>Change</th><th></th></tr>${rows.map(r => {
   const open = r.status !== 'draft';
-  return `<tr><td>${esc(r.owner)}</td><td>${esc(r.name || '–')}${r.designation ? `<div class="mute">${esc(r.designation)}</div>` : ''}</td><td>${esc(TERM[r.term])}</td><td>${badge(r.status)}</td>
+  return `<tr><td>${esc(r.owner)}</td><td>${esc(r.name || '–')}${r.designation ? `<div class="mute">${esc(r.designation)}</div>` : ''}</td><td>${esc(TERM[r.term])}</td><td>${badge(r.status)}${r.outcome && open ? `<div class="mute">${esc(r.outcome)}</div>` : ''}</td>
     <td>${open ? r.self ?? '–' : '–'}</td><td>${open ? r.final ?? '–' : '–'}</td><td class="${open ? cls(r.final - r.self) : ''}">${open && r.self != null ? chg(r.final - r.self) : ''}</td>
     <td><span class="actions">${r.canOpen ? `<button class="alt" data-go="#r=${r.id}">Open</button>` : '<span class="mute">Not submitted yet</span>'}${ME.role === 'admin' ? delBtn(r) : ''}</span></td></tr>`;
 }).join('')}</table></div>` : '<p class="mute">No appraisals here yet.</p>');
@@ -132,12 +139,12 @@ function listTab(tab, list, dept) {
 async function reportPage(kind, dept, sort) {
   if (!C.KINDS.includes(kind)) throw new Error('No such report.');
   if (!C.REPORT_SORTS[sort]) sort = 'list';
-  const list = (await api('/api/review/list')).filter(r => r.kind === kind && (!dept || r.dept === dept)), form = formOf(kind);
+  const list = (await api('/api/review/list?' + pq())).filter(r => r.kind === kind && (!dept || r.dept === dept)), nw = kind === 'staff' && NEWY();
   const full = await Promise.all(list.map(r => (r.canOpen && r.status !== 'draft' ? api('/api/review/' + r.id) : null)));   // drafts: not submitted yet
   const rows = C.sortReport(list.map((r, k) => ({ r, d: full[k], name: r.name || '', self: full[k] ? full[k].totals.self : null, final: full[k] ? full[k].totals.final : null })), sort);
   const secs = xs => (xs.length ? xs.map(x => `<div><b>${x.code}</b> ${esc(x.title)} <span class="mute">${r1(x.marks)}/${x.max}</span></div>`).join('') : '<span class="mute">–</span>');
   const done = rows.filter(x => x.d), avg = k => (done.length ? r1(done.reduce((s, x) => s + x[k], 0) / done.length) : '–');
-  const title = (kind === 'staff' ? 'Staff' : C.ROLES[kind]) + (dept ? ' – ' + dept : ''), q = `kind=${kind}${dept ? '&d=' + encodeURIComponent(dept) : ''}`;
+  const title = (kind === 'staff' ? 'Staff' : C.ROLES[kind]) + (dept ? ' – ' + dept : ''), q = `kind=${kind}${dept ? '&d=' + encodeURIComponent(dept) : ''}&${pq()}`;
   const status = st => { const w = C.reportStatus(kind, st, STATUS); return w === 'Approved' ? '<span class="badge st-finalised">Approved</span>' : w === 'Not Approved' ? '<span class="badge st-draft">Not Approved</span>' : badge(st); };
   app.onclick = app.oninput = null;
   app.onchange = e => { if (e.target.matches('[data-rsort]')) go(`#rep=${kind}${dept ? '&d=' + encodeURIComponent(dept) : ''}&s=${e.target.value}`); };
@@ -145,14 +152,14 @@ async function reportPage(kind, dept, sort) {
       <span class="sp"><label class="dsel" style="margin:0">Sort by <select data-rsort>${Object.entries(C.REPORT_SORTS).map(([k, l]) => `<option value="${k}" ${k === sort ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
       <button onclick="location.href = '/api/review/report.pdf?${q}&sort=${sort}'">Download PDF</button></span></div>
     <div class="card report"><h3>Appraisal report – ${esc(title)}</h3>
-      <p class="sub">Academic year ${C.YEAR_FULL} · made ${esc(C.when(new Date().toISOString()))} by ${esc(ME.name)} (${esc(ME.roleName)})${sort !== 'list' ? ' · sorted by ' + esc(C.REPORT_SORTS[sort].toLowerCase()) : ''}</p>
+      <p class="sub">${esc(PER.label)} · made ${esc(C.when(new Date().toISOString()))} by ${esc(ME.name)} (${esc(ME.roleName)})${sort !== 'list' ? ' · sorted by ' + esc(C.REPORT_SORTS[sort].toLowerCase()) : ''}</p>
       <div class="kpis" style="margin:12px 0">${kpi(list.length, 'Total Faculty Members')}${kpi(done.length, 'Submitted Faculty records')}${kpi(avg('self'), 'Average Self Assessment Score', done.length ? avg('self') : null)}${kpi(avg('final'), 'Average Final Assessment Score', done.length ? avg('final') : null)}</div>
       <p class="mute" style="margin:8px 0 12px">Weaker / stronger section: the section(s) with the lowest / highest share of their maximum marks, using the final marks (after review).</p>
-      <div class="scroll"><table class="rep"><tr><th>Code</th><th>Name</th><th>Status</th><th>Self</th><th>Final</th><th>Change</th><th>Weaker section</th><th>Stronger section</th></tr>
+      <div class="scroll"><table class="rep"><tr><th>Code</th><th>Name</th><th>Status</th><th>Self</th><th>Final</th><th>Change</th>${nw ? '<th>Outcome</th><th>Year</th>' : ''}<th>Weaker section</th><th>Stronger section</th></tr>
       ${rows.map(({ r, d }) => { const who = `<td>${esc(r.owner)}</td><td>${esc(r.name || '–')}${r.designation ? `<div class="mute">${esc(r.designation)}</div>` : ''}</td><td>${status(r.status)}</td>`;
-        if (!d) return `<tr>${who}<td colspan="5" class="mute">Not submitted yet</td></tr>`;
-        const t = d.totals, sw = C.strengths(t.rows, form.ind), c = t.final - t.self;
-        return `<tr>${who}<td>${r1(t.self)}</td><td>${r1(t.final)}</td><td class="${cls(c)}">${chg(c)}</td><td>${secs(sw.weak)}</td><td>${secs(sw.strong)}</td></tr>`; }).join('')}</table></div></div>`;
+        if (!d) return `<tr>${who}<td colspan="${nw ? 7 : 5}" class="mute">Not submitted yet</td></tr>`;
+        const t = d.totals, sw = C.strengths(t.rows, formOf(kind, d.data).ind), c = t.final - t.self;
+        return `<tr>${who}<td>${r1(t.self)}</td><td>${r1(t.final)}</td><td class="${cls(c)}">${chg(c)}</td>${nw ? `<td>${esc(d.outcome ? d.outcome.band : '–')}</td><td>${d.annual && d.annual.avg != null ? r1(d.annual.avg) : '–'}</td>` : ''}<td>${secs(sw.weak)}</td><td>${secs(sw.strong)}</td></tr>`; }).join('')}</table></div></div>`;
 }
 
 /* ---------- analytics dashboard: a department (a HoD: their own only) or the whole college (Vice Principal, Principal, Secretary) ---------- */
@@ -190,27 +197,32 @@ const highlight = (strong, xs) => `<div class="hlc ${strong ? 'strong' : 'weak'}
 const domainChart = ds => columns(ds.map(d => ({ label: d.key, value: d.share, text: Math.round(d.share) + '%', tip: `${d.key}. ${d.title}: ${d.avg} of ${d.max} marks (${pctOf(d.share)})` })))
   + keyList(ds.map(d => [d.key, `${d.title} (${d.avg} / ${d.max})`]));
 async function dashTab(dept) {
-  const D = await api('/api/dashboard' + (dept ? '?d=' + encodeURIComponent(dept) : ''));
+  const D = await api('/api/dashboard?' + pq() + (dept ? '&d=' + encodeURIComponent(dept) : ''));
   const head = ME.role === 'hod' ? `<p class="sub dsel">Department dashboard · <b>${esc(D.dept)}</b></p>`
     : `<label class="dsel">Dashboard for <select data-dash><option value="">Whole college</option>${C.DEPARTMENTS.map(d => `<option ${d === D.dept ? 'selected' : ''}>${esc(d)}</option>`).join('')}</select></label>`;
-  const pdf = `<button class="alt" onclick="location.href = '/api/dashboard.pdf${D.scope === 'dept' && ME.role !== 'hod' ? '?d=' + encodeURIComponent(D.dept) : ''}'">Download PDF</button>`;
+  const pdf = `<button class="alt" onclick="location.href = '/api/dashboard.pdf?${pq()}${D.scope === 'dept' && ME.role !== 'hod' ? '&d=' + encodeURIComponent(D.dept) : ''}'">Download PDF</button>`;
   return `<div class="dhead">${head}${pdf}</div>` + (D.scope === 'dept' ? deptDash(D) : collegeDash(D));
 }
+// 2026-27: how many staff fall in each outcome band (after review); the university results card
+const outcomeCard = D => card('Outcome (after review)', (D.outcomes || []).map(o => hbar(esc(o.label), D.count ? o.value / D.count * 100 : 0, `${o.value} of ${D.count} staff`)).join('')
+  + '<p class="mute" style="margin-top:8px">Below 60 Falls short, 60 – 79 Meets, 80 and above Exceeds (with half of the Category II marks); a mandatory item missed = Falls short.</p>');
+const resultsCard = D => card(`University results (${D.results.code})`, D.results.passPct == null ? '<p class="mute">No university results given yet.</p>'
+  : `<div class="big">${D.results.passPct}%</div><div class="kb big"><i style="width:${clamp(D.results.passPct)}%"></i></div><p class="mute">average pass % of the subjects handled, from ${D.results.staff} staff member${D.results.staff > 1 ? 's' : ''}</p>`);
 function deptDash(D) {
   if (!D.count) return card(D.dept, '<p class="mute">No submitted appraisals in this department yet.</p>');
   const removed = D.sections.filter(s => s.removed), desigMax = Math.max(...D.designations.map(x => x.count));
   const days = (D.work.find(w => w.label === 'FDP / STTP days') || {}).value || 0, work = D.work.filter(w => w.label !== 'FDP / STTP days').sort((a, b) => b.value - a.value), workMax = Math.max(1, ...work.map(w => w.value));
   return `<div class="kpis dk">${kpi(D.count, `submitted appraisal${D.count > 1 ? 's' : ''} in ${D.dept}`)}${kpi(D.self, 'average self score (out of 100)', D.self)}${kpi(D.final, 'average final score after review', D.final)}</div>
-    <div class="dgrid">${card('Domain-wise average (% of the maximum)', domainChart(D.domains))}
-      ${card('Strongest and weakest sections', highlight(true, D.strongest) + highlight(false, D.weakest))}</div>
-    ${card('Section-wise average (% of the maximum)', columns(D.sections.map(s => ({ label: s.code, value: s.share, text: Math.round(s.share) + '%', tip: `${s.code} ${s.title}: ${s.avg} of ${s.max} marks (${pctOf(s.share)})` })))
+    <div class="dgrid">${card(D.newYear ? 'Category-wise average (% of the maximum)' : 'Domain-wise average (% of the maximum)', domainChart(D.domains))}
+      ${card(D.newYear ? 'Strongest and weakest categories' : 'Strongest and weakest sections', highlight(true, D.strongest) + highlight(false, D.weakest))}</div>
+    ${D.newYear ? outcomeCard(D) + `<div class="dgrid">${card('Designation-wise', D.designations.map(x => hbar(esc(x.name), x.count / desigMax * 100, `${x.count} staff · avg ${x.final}`, `${x.name}: ${x.count} staff, average self ${x.self}, average final ${x.final}`)).join(''))}${resultsCard(D)}</div>` : ''}
+    ${D.newYear ? '' : card('Section-wise average (% of the maximum)', columns(D.sections.map(s => ({ label: s.code, value: s.share, text: Math.round(s.share) + '%', tip: `${s.code} ${s.title}: ${s.avg} of ${s.max} marks (${pctOf(s.share)})` })))
       + keyList(D.sections.map(s => [s.code, s.title])))}
-    <div class="dgrid">${card('Sections removed (nothing to claim)', removed.length ? removed.map(s => hbar(`<b>${s.code}</b> ${esc(s.title)}`, s.removed / D.count * 100, `${s.removed} of ${D.count} staff`, s.title)).join('')
+    ${D.newYear ? '' : `<div class="dgrid">${card('Sections removed (nothing to claim)', removed.length ? removed.map(s => hbar(`<b>${s.code}</b> ${esc(s.title)}`, s.removed / D.count * 100, `${s.removed} of ${D.count} staff`, s.title)).join('')
         : '<p class="mute">No staff member removed a section: every section was claimed.</p>')}
       ${card('Designation-wise', D.designations.map(x => hbar(esc(x.name), x.count / desigMax * 100, `${x.count} staff · avg ${x.final}`, `${x.name}: ${x.count} staff, average self ${x.self}, average final ${x.final}`)).join(''))}</div>
-    <div class="dgrid">${card('University results (A1)', D.results.passPct == null ? '<p class="mute">No university results given yet.</p>'
-        : `<div class="big">${D.results.passPct}%</div><div class="kb big"><i style="width:${clamp(D.results.passPct)}%"></i></div><p class="mute">average pass % of the subjects handled, from ${D.results.staff} staff member${D.results.staff > 1 ? 's' : ''}</p>`)}
-      ${card('Work done (entries in the appraisals)', work.map(w => hbar(esc(w.label), w.value / workMax * 100, w.label === 'FDP / STTP attended' ? `${w.value} · ${days} days` : String(w.value))).join(''))}</div>`;
+    <div class="dgrid">${resultsCard(D)}
+      ${card('Work done (entries in the appraisals)', work.map(w => hbar(esc(w.label), w.value / workMax * 100, w.label === 'FDP / STTP attended' ? `${w.value} · ${days} days` : String(w.value))).join(''))}</div>`}`;
 }
 function collegeDash(D) {
   if (!D.count) return card('Whole college', '<p class="mute">No submitted appraisals yet.</p>');
@@ -220,10 +232,11 @@ function collegeDash(D) {
     <div class="dgrid">${card('Department ranking (average final score)', columns(D.ranking.map(d => ({ label: d.dept, value: d.final, text: String(d.final), tip: `#${d.rank} ${d.dept}: average final ${d.final}, self ${d.self}, ${d.count} staff` })), { ref: D.final, refText: `college average ${D.final}` }))}
       ${card(`Compared with the college average (${D.final})`, `<p class="mute" style="margin:0 0 8px">Blue = above the average, orange = below.</p>` + D.ranking.map(vs).join(''))}</div>
     ${card('Top 10 staff (final score out of 100)', D.top.map(x => hbar(`${x.rank}. ${esc(x.name)} <span class="mute">${esc(x.dept)}</span>`, x.final, String(x.final), `${x.name} (${x.code}), ${x.designation}, ${x.dept}: self ${x.self}, final ${x.final}`)).join(''))}
-    ${card('Department × section (% of the maximum)', `<div class="scroll"><table class="heatt"><tr><th>Department</th>${D.sections.map(s => `<th title="${esc(s.title)}">${s.code}</th>`).join('')}</tr>
+    ${D.newYear ? outcomeCard(D) : ''}
+    ${card(D.newYear ? 'Department × category (% of the maximum)' : 'Department × section (% of the maximum)', `<div class="scroll"><table class="heatt"><tr><th>Department</th>${D.sections.map(s => `<th title="${esc(s.title)}">${s.code}</th>`).join('')}</tr>
       ${D.depts.filter(d => d.count).map(d => `<tr><td>${esc(d.dept)} <span class="mute">(${d.count})</span></td>${d.sections.map((v, i) => heat(v, `${d.dept} ${D.sections[i].code} ${D.sections[i].title}`)).join('')}</tr>`).join('')}</table></div>
       <p class="legend" style="margin-top:10px">${['0–19', '20–39', '40–59', '60–79', '80–100'].map((l, i) => `<span><span class="swatch" style="background:${C.HEAT[i].color}"></span>${l}% <b>${C.HEAT[i].label}</b></span>`).join('')}</p>` + keyList(D.sections.map(s => [s.code, s.title])))}
-    ${card('Domain-wise average for the college (% of the maximum)', domainChart(D.domains))}
+    ${card(D.newYear ? 'Category-wise average for the college (% of the maximum)' : 'Domain-wise average for the college (% of the maximum)', domainChart(D.domains))}
     ${card('HoD, Vice Principal, Principal and officer appraisals', stages(D.leaders) + `<div class="scroll" style="margin-top:12px"><table><tr><th>Role</th><th>Name</th><th>Department</th><th>Status</th><th>Self</th><th>Final</th></tr>${D.leaders.map(x => `<tr><td>${esc(x.role)}</td><td>${esc(x.name)} <span class="mute">${esc(x.username)}</span></td><td>${esc(x.dept || '–')}</td><td>${badge(x.status)}</td><td>${x.self ?? '–'}</td><td>${x.final ?? '–'}</td></tr>`).join('')}</table></div>`)}`;
 }
 
@@ -243,7 +256,7 @@ async function loginsTab() {
       ${L.map(a => `<tr><td><b>${esc(a.username)}</b></td><td>${esc(a.name)}</td><td>${esc(a.roleName)}</td><td>${esc(a.dept || '–')}</td><td>${state(a)}</td>
         <td><span class="actions"><button class="alt" data-reset="${esc(a.username)}">New password</button>${a.username === ME.username ? ''
           : `<button class="alt" data-active="${esc(a.username)}" data-on="${a.active ? '' : '1'}">${a.active ? 'Disable' : 'Enable'}</button>`}</span></td></tr>`).join('')}</table></div>`)
-    + card(`Deleted staff forms (${gone.length})`, gone.length ? `<p class="sub">Hidden from every list, report and dashboard. The staff site still has their files; Restore brings one back.</p><div class="scroll" style="margin-top:8px"><table><tr><th>Code</th><th>Name</th><th>Department</th><th>Deleted</th><th></th></tr>
+    + card(`Deleted staff forms (${gone.length})`, gone.length ? `<p class="sub">Hidden from every list, report and dashboard. They are kept in the database; Restore brings one back.</p><div class="scroll" style="margin-top:8px"><table><tr><th>Code</th><th>Name</th><th>Department</th><th>Deleted</th><th></th></tr>
       ${gone.map(g => `<tr><td>${esc(g.owner)}</td><td>${esc(g.name || '–')}${g.designation ? `<div class="mute">${esc(g.designation)}</div>` : ''}</td><td>${esc(g.dept || '–')}</td><td>${esc(at(g.removed_at))} <span class="mute">by ${esc(g.removed_by)}</span></td><td><button class="alt" data-restore="${g.id}">Restore</button></td></tr>`).join('')}</table></div>`
       : '<p class="mute">None deleted.</p>');
 }
@@ -281,7 +294,7 @@ async function openReview(id) {
   app.oninput = app.onchange = e => { if (e.target.matches('[data-mk], [data-rk], [data-ov], [data-na], [data-nt]')) { DIRTY = true; const s = $('#saved'); if (s) s.textContent = 'Not saved yet'; } };
 }
 function renderReview() {
-  const f = formOf(R.kind), d = R.data, t = R.totals, dv = R.deviation, mine = R.can.edit ? R.level : null, ml = R.levels[mine] || { ind: {} };
+  const f = formOf(R.kind, R.data), d = R.data, t = R.totals, dv = R.deviation, mine = R.can.edit ? R.level : null, ml = R.levels[mine] || { ind: {} };
   const refs = C.proofs(d, f.ind), refOf = new Map(refs.map(p => [p.e, p.ref])), fileUrl = s => `/api/review/${R.id}/file/${encodeURIComponent(s)}`;
   const why = R.can.edit ? `You are reviewing as <b>${LV[mine]}</b>.${mine === 'admin' ? ' Your mark is final: it counts over the HoD, Vice Principal, Principal and Secretary (theirs stay in the history).' : ''} Type a mark only where you change it and write why in the remark box beside it; an empty box means no change at your level.`
     : ME.role === 'admin' ? 'Super Admin: view only here – ' + (R.status === 'draft' ? 'this form is still being filled by its owner.' : 'you change marks on staff and HoD appraisals.')
@@ -294,7 +307,7 @@ function renderReview() {
       <tr><th>Final</th><th>${r.final} / ${ind.max}</th><th colspan="2"></th></tr></table>`;
   };
   const editBox = ind => { const m = ml.ind[ind.code] || {}; return `<div class="hod"><label for="mk-${ind.code}">Your marks (${LV[mine]})</label><label for="rk-${ind.code}">Remark – why the mark is changed</label>
-    <input id="mk-${ind.code}" type="number" min="0" max="${ind.max}" step="0.1" data-mk="${ind.code}" value="${m.marks ?? ''}" placeholder="${t.rows[ind.code].final}"><textarea id="rk-${ind.code}" rows="2" data-rk="${ind.code}">${esc(m.remark)}</textarea></div>`; };
+    <span><input id="mk-${ind.code}" type="number" min="0" max="${ind.max}" step="0.01" data-mk="${ind.code}" value="${m.marks ?? ''}" placeholder="${t.rows[ind.code].final}">${R.tpl ? `<span class="actions" style="margin-top:6px">${[['Full', ind.max], ['Half', Math.round(ind.max / 2 * 100) / 100], ['Zero', 0]].map(([l, v]) => `<button type="button" class="alt" data-q="${ind.code}" data-v="${v}" title="${l} marks: ${v}">${l}</button>`).join('')}</span>` : ''}</span><textarea id="rk-${ind.code}" rows="2" data-rk="${ind.code}">${esc(m.remark)}</textarea></div>`; };
   const section = ind => {
     const r = t.rows[ind.code], lines = C.entryLines(ind, (d.ind || {})[ind.code], refOf), files = refs.filter(p => p.code === ind.code);
     return `<div class="card" id="ind-${ind.code}"><div class="sechead"><h3>${ind.code} · ${esc(ind.title)} <span class="mute">(Max ${ind.max})</span></h3>${r.final !== r.self ? `<span class="badge ${cls(r.final - r.self)}">${chg(r.final - r.self)}</span>` : ''}</div>
@@ -305,9 +318,9 @@ function renderReview() {
   };
   const noteTitle = R.kind === 'staff' ? 'Part IV – Verification' : f.checks ? 'Verification checklist' : 'Review controls and approval';
   const notes = R.noteList.map(n => {
-    const v = R.notes[n.key] || {};
-    if (!mine) return `<div class="nrow"><span>${esc(n.label)}</span><span>${n.yesno ? `<b>${esc(v.answer || '–')}</b> ` : ''}${esc(v.text || (n.yesno ? '' : '–'))}${v.by ? ` <span class="mute">(${esc(v.by)})</span>` : ''}</span></div>`;
-    return `<div class="nrow"><span>${esc(n.label)}</span><span class="nin">${n.yesno ? ['Yes', 'No'].map(a => `<label><input type="radio" name="na-${n.key}" data-na="${n.key}" value="${a}" ${v.answer === a ? 'checked' : ''}> ${a}</label>`).join('') : ''}
+    const v = R.notes[n.key] || {}, said = n.gate ? ` <span class="mute">(faculty: ${esc((d.gates || {})[n.gate] || '–')})</span>` : '';
+    if (!mine) return `<div class="nrow"><span>${esc(n.label)}${said}</span><span>${n.yesno ? `<b>${esc(v.answer || '–')}</b> ` : ''}${esc(v.text || (n.yesno ? '' : '–'))}${v.by ? ` <span class="mute">(${esc(v.by)})</span>` : ''}</span></div>`;
+    return `<div class="nrow"><span>${esc(n.label)}${said}</span><span class="nin">${n.yesno ? ['Yes', 'No'].map(a => `<label><input type="radio" name="na-${n.key}" data-na="${n.key}" value="${a}" ${v.answer === a ? 'checked' : ''}> ${a}</label>`).join('') : ''}
       <input data-nt="${n.key}" value="${esc(v.text)}" placeholder="${n.yesno ? 'Comment' : 'Write here'}"></span></div>`;
   }).join('');
   const overall = C.LEVELS.filter(l => (R.levels[l] || {}).overall).map(l => `<p><b>${LV[l]}</b> <span class="mute">${esc(R.levels[l].overall.by)} · ${at(R.levels[l].overall.at)}</span><br>${nl(R.levels[l].overall.remark)}</p>`).join('');
@@ -318,12 +331,15 @@ function renderReview() {
     <div class="scroll"><table style="margin-top:16px"><tr><th>Reviewer</th><th>Total before</th><th>Total after</th><th>Change</th><th>Sections changed</th></tr>${dv.levels.map(l => `<tr><td>${LV[l.level]}</td><td>${r1(l.before)}</td><td>${r1(l.after)}</td><td class="${cls(l.change)}">${chg(l.change)}</td><td>${l.sections.join(', ')}</td></tr>`).join('')}
       <tr><th>Overall (self → final)</th><th>${r1(dv.overall.before)}</th><th>${r1(dv.overall.after)}</th><th class="${cls(dv.overall.change)}">${chg(dv.overall.change)}</th><th></th></tr></table></div>`
     : '<p class="mute">No marks changed yet: the final total is the self total.</p>';
-  app.innerHTML = userline() + `<div class="bar"><button class="alt" data-back>← Back</button><b>${esc(R.name)}</b><span class="mute">${esc(R.owner)} · ${esc(R.kindName)}${R.dept ? ' · ' + esc(R.dept) : ''} · ${esc(TERM[R.term])}</span>${badge(R.status)}
+  app.innerHTML = userline() + `<div class="bar"><button class="alt" data-back>← Back</button><b>${esc(R.name)}</b><span class="mute">${esc(R.owner)} · ${esc(R.kindName)}${R.dept ? ' · ' + esc(R.dept) : ''} · ${esc(R.kind === 'staff' ? R.period : TERM[R.term])}</span>${badge(R.status)}
       <div class="sp"><span>Self <b>${r1(t.self)}</b> → Final <b>${r1(t.final)}</b> <span class="${cls(t.final - t.self)}">(${chg(t.final - t.self)})</span></span>
       ${mine ? '<span class="mute" id="saved">No changes</span><button id="save">Save</button>' : ''}${R.can.proceed ? '<button class="alt" id="proceed">Proceed</button>' : ''}${R.can.finalise ? '<button class="alt" id="finalise">Finalise</button>' : ''}${ME.role === 'admin' && R.kind !== 'staff' && R.status !== 'draft' ? '<button class="alt" id="reopen">Reopen for correction</button>' : ''}${ME.role === 'admin' ? delBtn(R) : ''}</div></div>
     <div class="note">${why}</div>
     ${card('Deviation – marks changed by reviewers', devHtml, 'deviation')}
-    ${card('Score summary', `<table><tr><th>Domain</th><th>Max</th><th>Self</th><th>Final</th></tr>${Object.keys(f.domains).map(k => `<tr><td>${k}. ${esc(f.domains[k])}</td><td>${t.dom[k].max}</td><td>${r1(t.dom[k].self)}</td><td>${r1(t.dom[k].final)}</td></tr>`).join('')}
+    ${R.outcome ? card('Outcome', `<p class="big" style="margin:0">${esc(R.outcome.band)}</p><p class="mute">Final ${r1(R.outcome.total)} / 100 · Category II ${r1(R.outcome.research.marks)} / ${R.outcome.research.max}${R.annual && R.annual.avg != null ? ` · year so far (average of the semesters submitted): <b>${r1(R.annual.avg)}</b>` : ''}</p>
+      <table style="margin-top:8px"><tr><th>Mandatory item</th><th>Faculty</th><th>HoD</th><th></th></tr>${R.outcome.gates.map(g => `<tr><td>${esc(g.label)}</td><td>${esc(g.auto ? 'from the marks' : g.staff || '–')}</td><td>${esc(g.auto ? '' : g.hod || '–')}</td><td class="${g.ok ? 'up' : 'down'}">${g.ok ? 'Met' : 'Not met'}</td></tr>`).join('')}</table>
+      <p class="mute" style="margin-top:8px">Below 60 Falls short, 60 – 79 Meets, 80 and above Exceeds (with half of the Category II marks); a mandatory item missed = Falls short. The HoD confirms the faculty's answers in the checklist below.</p>`, 'outcome') : ''}
+    ${card('Score summary', `<table><tr><th>${R.tpl ? 'Category' : 'Domain'}</th><th>Max</th><th>Self</th><th>Final</th></tr>${Object.keys(f.domains).map(k => `<tr><td>${k}. ${esc(f.domains[k])}</td><td>${t.dom[k].max}</td><td>${r1(t.dom[k].self)}</td><td>${r1(t.dom[k].final)}</td></tr>`).join('')}
       <tr><th>TOTAL</th><th>100</th><th>${r1(t.self)}</th><th>${r1(t.final)}</th></tr></table>`)}
     ${card('Part I – Details', kv([...(R.kind === 'staff' ? [['NSCET faculty code', R.owner]] : []), ...f.p1.map(x => [x.label, x.value || (d.p1 || {})[x.k]])]))}
     ${Object.keys(f.domains).map(k => `<h2 style="font-size:16px">${k}. ${esc(f.domains[k])}</h2>` + f.ind.filter(i => i.domain === k).map(section).join('')).join('')}
@@ -367,6 +383,7 @@ function reviewClick(e) {
   const el = e.target.closest('button, a'); if (!el) return;
   if (el.dataset.goto) { e.preventDefault(); document.getElementById(el.dataset.goto)?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
   else if ('back' in el.dataset) { if (!DIRTY || confirm('Your changes are not saved. Leave anyway?')) { DIRTY = false; go(LAST); } }
+  else if (el.dataset.q) { const i = app.querySelector(`[data-mk="${el.dataset.q}"]`); i.value = el.dataset.v; DIRTY = true; $('#saved').textContent = 'Not saved yet'; app.querySelector(`[data-rk="${el.dataset.q}"]`).focus(); }
   else if (el.id === 'save' || el.id === 'save2') saveReview().catch(fail);
   else if (el.id === 'proceed' || el.id === 'finalise' || el.id === 'reopen') act(el.id).catch(fail);
   else if ('del' in el.dataset) deleteAppraisal(el).then(ok => { if (ok) { DIRTY = false; go(LAST); } }).catch(fail);

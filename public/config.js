@@ -2,7 +2,7 @@
 // Shared by server (validation, PDF) and browser. To change the template: edit this file only.
 // Each section = groups of rows (typed fields) + an automatic scoring rule. Nobody types marks.
 (function (root) {
-  const YEAR = '2025-26', YEAR_LABEL = '2025–26', YEAR_FULL = '2025 to 2026';   // the academic year is fixed
+  const YEAR = '2025-26', YEAR_LABEL = '2025–26', YEAR_FULL = '2025 to 2026';   // the year of the leaders' own forms; the staff periods are in PERIODS below
   const B5 = [[5, 5], [4, 4], [3, 3], [2, 2], [1, 1], [0, 0]], B4 = [[4, 4], [3, 3], [2, 2], [1, 1], [0, 0]], B3 = [[3, 3], [2, 2], [1, 1], [0, 0]];
   const DEFAULT_MB = 5;   // largest proof file per section; a section can set its own `maxMB`
   const DEPARTMENTS = ['CSE', 'AI&DS', 'IT', 'EEE', 'ECE', 'MECH', 'CIVIL', 'S&H'];
@@ -161,7 +161,144 @@
     'Admission / placement confirmed by the office; activity and programme proof checked (E1–E4)',
     'Reason written for every mark changed'];
 
-  const maxMB = ind => (ind && ind.maxMB) || DEFAULT_MB, MAX_MB_ANY = () => Math.max(DEFAULT_MB, ...IND.map(i => i.maxMB || 0));
+  // ================= From 2026-27 (Self Appraisal.pptx): one form per semester, five categories, the items and marks depend on the designation.
+  // Every item scores full / half / zero: done in the semester with proof = full, partly done = half, not done or no proof = 0.
+  const CATEGORIES = { I: 'Academics & Results', II: 'Research & Guidance', III: 'Skills & Certifications', IV: 'Industry & Placement', V: 'Institutional Contribution & Leadership' };
+  const DESIGNATIONS = { ap: 'Assistant Professor (non-PhD)', app: 'Assistant Professor with PhD', asp: 'Associate Professor', prof: 'Professor' };
+  const h2 = x => Math.round(x * 100) / 100, half = max => h2(max / 2);
+  const PERIOD_F = { k: 'date', label: 'Date (from – to)', type: 'period' };
+  const DONE = max => [{ l: `Done (${max} marks)`, p: max }, { l: `Partly done (${half(max)} marks)`, p: half(max) }];
+  // an item scored by the best status of its rows: what was done, when, and how far
+  const status = (code, title, max, count, proof, opts = DONE(max), what = 'Details (title / event / where)', extra = {}) =>
+    ({ code, domain: code.replace(/\d+$/, ''), title, max, count, proof, rule: opts.map(o => o.l).join(' | ') + ' | Not done or no proof = 0',
+      groups: [{ id: 'r', fields: [{ k: 'details', label: what }, PERIOD_F, { k: 'status', label: 'Status', type: 'select', options: opts }] }], scoring: { kind: 'best', field: 'status' }, ...extra });
+  // an item with a target: the total of a figure (hours, rupees, admissions) reaching the target = full, part of it = half
+  const goal = (code, title, max, count, proof, fields, field, target, unit) =>
+    ({ code, domain: code.replace(/\d+$/, ''), title, max, count, proof, rule: `${target} ${unit} or more = ${max} | less than ${target} ${unit} = ${half(max)} | none = 0`,
+      groups: [{ id: 'r', fields }], scoring: { kind: 'goal', field, target } });
+  const result = (code, max) => ({ code, domain: 'I', title: 'University result in subjects handled', max,
+    count: 'Theory and theory cum lab courses you handled in this semester (odd / even semester of the academic year), with the latest Anna University result. Each course scores full, half or zero; the item gets the average of the courses.',
+    proof: 'University result, course-wise pass statement with the Anna University average',
+    rule: `Per course: pass % 90 or more, or at or above the Anna University average for the subject = full | 75 – 89% = half | below 75% and below the university average = 0. Marks = ${max} × the average of the courses.`,
+    groups: [{ id: 'r', fields: [{ k: 'subject', label: 'Course (code – name)' }, { k: 'ctype', label: 'Course type', type: 'select', options: O('Theory', 'Theory cum lab') },
+      { k: 'session', label: 'Result session', type: 'select', options: O('NOV/DEC', 'APR/MAY') }, { k: 'pct', label: 'Pass %', type: 'number', min: 0, max: 100, suffix: '%' },
+      { k: 'uavg', label: 'Anna University average pass % for the subject', type: 'number', min: 0, max: 100, suffix: '%' }] }],
+    scoring: { kind: 'result', field: 'pct', avg: 'uavg' } });
+  const improve = (code, res, part, ach) => ({ code, domain: 'I', title: 'Student improvement and mentoring', max: res + part + ach,
+    count: `Student's result: slow learners (below 50% in Internal 1) who gained 10 or more percentage points by the Model exam, with the remedial class record. External participation: your students in events outside NSCET. Achievement: prizes and awards your students won.`,
+    proof: 'Internal 1 and Model exam marks with the remedial class record; participation and prize certificates',
+    rule: `Student's result (${res}): 90% or more of the slow learners improved = ${res} | 75 – 89% = ${half(res)} | below 75% = 0\nExternal participation (${part}): at least one = ${part}\nAchievement (${ach}): at least one = ${ach}\nThe three parts are added.`,
+    groups: [
+      { id: 'res', label: "Student's result – slow learners", fields: [{ k: 'course', label: 'Course / class' }, { k: 'slow', label: 'Slow learners (below 50% in Internal 1)', type: 'number', min: 1 },
+        { k: 'gained', label: 'Of them, gained 10 or more points by the Model exam', type: 'number', min: 0 }] },
+      { id: 'part', label: 'External participation', fields: [{ k: 'event', label: 'Event and place' }, { k: 'students', label: 'No. of students', type: 'number', min: 1 }, PERIOD_F] },
+      { id: 'ach', label: 'Achievement', fields: [{ k: 'student', label: 'Student(s)' }, { k: 'award', label: 'Prize / award and event' }, PERIOD_F] }],
+    scoring: { kind: 'parts', parts: [{ group: 'res', kind: 'ratio', num: 'gained', den: 'slow', full: 90, half: 75, max: res },
+      { group: 'part', kind: 'count', bands: [[1, part], [0, 0]] }, { group: 'ach', kind: 'count', bands: [[1, ach], [0, 0]] }] } });
+  const feedback = code => ({ code, domain: 'I', title: "Students' feedback (average)", max: 5,
+    count: 'The average feedback score of your courses this semester, on the 5-point scale, from the college feedback report.', proof: 'Feedback report',
+    rule: 'Marks = the average feedback score (out of 5)', groups: [{ id: 'r', fields: [{ k: 'course', label: 'Course / class' }, { k: 'score', label: 'Average feedback (out of 5)', type: 'number', min: 0, max: 5, step: 0.01 }] }],
+    scoring: { kind: 'scale', field: 'score', of: 5 } });
+  const fdp = (code, max) => goal(code, 'FDP, STTP or ATAL programme (20 hours or more, under 5 days)', max, 'FDP / STTP / AICTE ATAL programmes attended this semester; the hours are added.',
+    'Certificates', [{ k: 'name', label: 'Programme and organiser' }, { k: 'hours', label: 'Hours', type: 'number', min: 1, suffix: ' hours' }, PERIOD_F], 'hours', 20, 'hours');
+  const nptel = (code, max) => status(code, 'NPTEL or professional certification', max, 'One NPTEL course or professional (vendor) certification a year.', 'Certificate; credential ID / verification link',
+    [{ l: `Certificate earned (${max} marks)`, p: max }, { l: `Course done, exam / result awaited (${half(max)} marks)`, p: half(max) }], 'Course / certification and provider');
+  const talk = (code, max) => status(code, 'Resource person or invited talk', max, 'Resource person, invited talk or session chair outside NSCET.', 'Invitation letter, brochure or certificate',
+    [{ l: `Delivered (${max} marks)`, p: max }], 'Topic and college / organisation');
+  const confP = code => status(code, 'Conference paper presented and published', 5, 'At least one conference paper this semester (NSCET affiliation).', 'Paper first page, proceedings / DOI, certificate',
+    [{ l: 'Presented and published (5 marks)', p: 5 }, { l: 'Presented, publication awaited (2.5 marks)', p: 2.5 }], 'Paper title and conference', { maxMB: 10 });
+  const journal5 = code => status(code, 'Journal paper (Scopus indexed)', 5, 'At least one Scopus-indexed journal paper (NSCET affiliation). Submitted but not yet accepted = half.', 'First page, acceptance / DOI, Scopus indexing proof',
+    [{ l: 'Accepted or published (5 marks)', p: 5 }, { l: 'Submitted, not yet accepted (2.5 marks)', p: 2.5 }], 'Paper title and journal', { maxMB: 10 });
+  const journalTarget = code => ({ code, domain: 'II', title: 'Journal paper (Scopus indexed)', max: 5, maxMB: 10,
+    count: 'Scopus-indexed journal papers (NSCET affiliation): submitted = 2, accepted = 4, and 1 more when the annual target is met.', proof: 'First page, submission / acceptance mail, DOI, Scopus indexing proof',
+    rule: 'Best paper: accepted or published = 4 | submitted = 2; annual target met = +1 (maximum 5)',
+    pick: { label: 'Annual journal target met (judged at the year end)', options: [{ l: 'Yes (1 mark)', p: 1 }, { l: 'Not yet (0)', p: 0 }] },
+    groups: [{ id: 'r', fields: [{ k: 'details', label: 'Paper title and journal' }, PERIOD_F, { k: 'status', label: 'Status', type: 'select', options: [{ l: 'Accepted or published (4 marks)', p: 4 }, { l: 'Submitted (2 marks)', p: 2 }] }] }],
+    scoring: { kind: 'parts', parts: [{ group: 'r', kind: 'best', field: 'status' }, { kind: 'pick' }] } });
+  const patent = code => ({ code, domain: 'II', title: 'Patent published or granted', max: 5, maxMB: 10,
+    count: 'Patents with the R&D cell approval, for a product at TRL 6 or higher, every applicant and inventor from NSCET or NSCAS (otherwise the patent is not considered).', proof: 'Patent publication / grant, R&D cell approval',
+    rule: 'Published = 2 | granted = 6, added; maximum 5',
+    groups: [{ id: 'r', fields: [{ k: 'details', label: 'Title and application / patent no.' }, { k: 'status', label: 'Status', type: 'select', options: [{ l: 'Published (2 marks)', p: 2 }, { l: 'Granted (6 marks)', p: 6 }] },
+      { k: 'rules', label: 'Approved by the R&D cell, TRL 6 or higher, all applicants and inventors from NSCET / NSCAS', type: 'select', options: O('Yes') }] }],
+    scoring: { kind: 'points', field: 'status', bands: B5 } });
+  const chapter = code => status(code, 'Book chapter', 5, 'A book chapter by a reputed publisher (NSCET affiliation).', 'Chapter first page, ISBN, publisher proof',
+    [{ l: 'Published (5 marks)', p: 5 }, { l: 'Accepted / in press (2.5 marks)', p: 2.5 }], 'Chapter title and book', { maxMB: 10 });
+  const supervisor = (code, scholars) => status(code, scholars ? 'Supervisor recognition or PhD scholars' : 'Supervisor recognition', 5,
+    scholars ? 'Supervisor recognition applied or obtained, or a PhD scholar guided or awarded: the best one counts.' : 'Anna University supervisor recognition applied for or obtained.',
+    'Application / recognition letter; scholar registration or award proof',
+    [{ l: 'Supervisor recognition obtained (5 marks)', p: 5 }, { l: 'Supervisor recognition applied (5 marks)', p: 5 }, ...(scholars ? [{ l: 'PhD scholar guided (5 marks)', p: 5 }, { l: 'PhD scholar awarded (5 marks)', p: 5 }] : [])], 'Details');
+  const reviewer = code => status(code, 'Reviewer for an SCI, SCIE or Scopus journal', 5, 'Reviewed a paper for an SCI / SCIE / Scopus-indexed journal.', 'Review invitation and completion mail / certificate',
+    [{ l: 'Review done (5 marks)', p: 5 }], 'Journal');
+  // industry-sponsored project or consultancy: the amount against the target, plus the PI / Co-PI marks by the sanctioned amount (slide 8)
+  const project = (code, lakh) => ({ code, domain: 'IV', title: `Industry-sponsored project or consultancy (target Rs ${lakh},00,000)`, max: 10,
+    count: 'Industry-sponsored projects and consultancy, internal and external, approved by the R&D cell. The amounts are added against the target. A PI also earns 1 / 2 / 4 marks and a Co-PI 0.5 / 1 / 2 per project, by its sanctioned amount (up to Rs 1 lakh / above 1 to 5 lakh / above 5 lakh), within the item maximum.',
+    proof: 'Sanction order, fund receipt, R&D cell approval',
+    rule: `Rs ${lakh},00,000 or more = 10 | less = 5 | none = 0; plus PI 1 / 2 / 4, Co-PI 0.5 / 1 / 2 per project; maximum 10`,
+    groups: [{ id: 'r', fields: [{ k: 'details', label: 'Project / consultancy and industry or agency' }, { k: 'role', label: 'Your role', type: 'select', options: O('PI', 'Co-PI', 'Consultant') },
+      { k: 'amount', label: 'Amount sanctioned / received (Rs)', type: 'number', min: 0 }, { k: 'rules', label: 'Approved by the R&D cell', type: 'select', options: O('Yes') }] }],
+    scoring: { kind: 'project', field: 'amount', role: 'role', target: lakh * 100000 } });
+  const college = code => status(code, 'College contribution', 5, 'Co-ordinator of a college event or of a cell activity, or an event organised.', 'Office order, event report',
+    [{ l: 'Co-ordinator for an event (5 marks)', p: 5 }, { l: 'Cell activity co-ordinator (5 marks)', p: 5 }, { l: 'Event organised (5 marks)', p: 5 }], 'Event / cell and role');
+  const admission = code => goal(code, 'Admission cell: admitting 5 students', 5, 'Students admitted through you (the same admission cannot be claimed by two faculty).', 'Admission office certificate',
+    [{ k: 'student', label: 'Name of student' }, { k: 'dept', label: 'Dept' }, { k: 'reg', label: 'Application / reg no' }], null, 5, 'students');
+  const deptC = code => status(code, 'Department contribution', 5, 'Co-ordinator for a department event.', 'Office order, event report', DONE(5), 'Event and role');
+  const phd = code => status(code, 'PhD registration milestone for the semester', 5, 'The milestone due this semester: within 6 months of joining, research area and prospective supervisor identified; within 12 months, applied in the Anna University PhD admission cycle; within 24 months, PhD registered. (Current non-PhD faculty: 24 months from the start of these guidelines.)',
+    'Supervisor consent, application, registration letter', [{ l: 'Milestone met (5 marks)', p: 5 }, { l: 'Partly met (2.5 marks)', p: 2.5 }], 'Milestone due and what was done', { phd: true });
+  const cat = (code, title, max, count, proof, opts) => status(code, title, max, count, proof, opts || DONE(max), 'Details');
+  const NEW = {
+    ap: [result('I1', 20), improve('I2', 5, 5, 5), feedback('I3'),
+      phd('II1'), confP('II2'), journal5('II3'),
+      fdp('III1', 5), nptel('III2', 5), cat('III3', 'New teaching method or ICT tool', 5, 'One new teaching method or ICT tool used in your classes, with proof.', 'Report with screenshots / student work'),
+      cat('IV1', 'Placement training sessions handled', 5, 'Soft skills, aptitude or technical placement training sessions you handled.', 'Training schedule and attendance'),
+      cat('IV2', 'Industry visit or in-plant training organised', 3, 'An industry visit or in-plant training you organised.', 'Permission letter, report, attendance'),
+      cat('IV3', 'Industry expert lecture arranged', 3, 'An industry expert lecture you arranged.', 'Invitation, report, attendance'),
+      cat('IV4', 'Internships or placements facilitated through own contacts', 4, 'Internships or placements of students through your own industry contacts.', 'Offer / internship letters'),
+      college('V1'), admission('V2'), deptC('V3')],
+    app: [result('I1', 15), improve('I2', 5, 2.5, 2.5), feedback('I3'),
+      confP('II1'), journal5('II2'), patent('II3'), chapter('II4'), supervisor('II5', false), reviewer('II6'),
+      fdp('III1', 4), nptel('III2', 3), talk('III3', 3),
+      project('IV1', 1), cat('IV2', 'Industry MoU activity, placement training or internships', 5, 'A joint activity under an industry MoU, placement training sessions handled, or internships / placements facilitated.', 'MoU, activity report, training schedule, offer letters',
+        [{ l: 'Joint activity under an industry MoU (5 marks)', p: 5 }, { l: 'Placement training sessions handled (5 marks)', p: 5 }, { l: 'Internships or placements facilitated (5 marks)', p: 5 }]),
+      college('V1'), admission('V2'), deptC('V3')],
+    asp: [result('I1', 10), improve('I2', 5, 2.5, 2.5), feedback('I3'),
+      confP('II1'), journalTarget('II2'), patent('II3'), chapter('II4'), supervisor('II5', true), reviewer('II6'),
+      fdp('III1', 3), talk('III2', 4), nptel('III3', 3),
+      project('IV1', 2), cat('IV2', 'Industry MoU signed or active, with one joint activity', 5, 'An industry MoU signed or active this semester, with at least one joint activity.', 'MoU, activity report'),
+      cat('IV3', 'Placement training led for one batch', 3, 'You led the placement training of one batch.', 'Training schedule and attendance'),
+      cat('IV4', 'Internships or placements facilitated', 2, 'Internships or placements of students you facilitated.', 'Offer / internship letters'),
+      college('V1'), admission('V2'), deptC('V3')],
+    prof: [result('I1', 5), improve('I2', 2.5, 1.25, 1.25), feedback('I3'),
+      confP('II1'), journalTarget('II2'), patent('II3'), chapter('II4'), supervisor('II5', true), reviewer('II6'),
+      talk('III1', 5), nptel('III2', 5),
+      project('IV1', 3), cat('IV2', 'MoU with joint research or publication', 5, 'An industry / institution MoU with joint research or a joint publication.', 'MoU, paper / project proof'),
+      cat('IV3', 'New industry tie-up for recruitment', 5, 'A new industry tie-up for student recruitment.', 'Tie-up letter / mail, drive details'),
+      cat('IV4', 'Industry advisory or alumni-industry meet', 5, 'An industry advisory meeting or an alumni-industry meet you organised.', 'Minutes, report, attendance'),
+      college('V1'), admission('V2'), deptC('V3'),
+      cat('V4', 'National / international level event (as co-ordinator)', 5, 'A national or international level event you co-ordinated.', 'Brochure, report')],
+  };
+  // the mandatory items: missing any one places the semester in Falls short, whatever the score. The first three are answered by the faculty
+  // and confirmed by the HoD; the last two follow from the marks.
+  const GATES = [
+    { key: 'classes', label: 'Classes taken: at least 80% of the classes assigned' },
+    { key: 'coursefile', label: 'Course file ready and syllabus covered' },
+    { key: 'internals', label: 'Internal tests and lab internals done, marks entered on time' },
+    { key: 'catV', label: 'At least three Category V items done', auto: true },
+    { key: 'phd', label: 'The PhD milestone due this semester met', auto: true, only: 'ap' }];
+  const CHECKS_NEW = ['Proof checked for every claim; marks given full / half / zero as per the rules', 'Patent, project and Co-PI claims approved by the R&D cell',
+    'University result and slow-learner figures checked against the records', 'Reason written for every mark changed'];
+  // the appraisal periods: 2025-26 is one form for the year (the form above); from 2026-27 one form per semester. open = staff can start / fill it.
+  const PERIODS = [
+    { id: '2025-26', year: '2025-26', term: '', label: 'Academic Year 2025–26', full: '2025 to 2026', open: true },
+    { id: '2026-27-S1', year: '2026-27', term: 'S1', label: '2026–27 Odd semester', full: 'Odd semester, 2026 to 2027', open: true },
+    { id: '2026-27-S2', year: '2026-27', term: 'S2', label: '2026–27 Even semester', full: 'Even semester, 2026 to 2027', open: false }];
+  const periodOf = (year, term = '') => PERIODS.find(p => p.year === year && p.term === (term || '')) || null;
+  const periodById = id => PERIODS.find(p => p.id === id) || null;
+  const isNewYear = year => year >= '2026-27';
+  // the form of a staff appraisal: data.tpl = the designation of a 2026-27+ form (set by the server), none = the 2025-26 form
+  const indOf = data => (data && NEW[data.tpl]) || IND;
+  const domainsOf = data => (data && NEW[data.tpl] ? CATEGORIES : DOMAINS);
+
+  const maxMB = ind => (ind && ind.maxMB) || DEFAULT_MB, MAX_MB_ANY = () => Math.max(DEFAULT_MB, ...[...IND, ...NEW.ap, ...NEW.app, ...NEW.asp, ...NEW.prof].map(i => i.maxMB || 0));
   const pad = n => String(n).padStart(2, '0');
   const hasProof = r => !!(r && r.file);
   const band = (bands, v) => { for (const [min, m] of bands) if (v >= min) return m; return 0; };
@@ -215,6 +352,28 @@
     if (sc.kind === 'target') {           // Marks = Max × (Achieved ÷ Agreed target), capped at Max, to one decimal
       const a = parseFloat(val(rows[0], sc.achieved)), t = parseFloat(val(rows[0], sc.target));
       return { marks: isFinite(a) && isFinite(t) && t > 0 ? Math.min(ind.max, Math.round(ind.max * Math.max(a, 0) / t * 10) / 10) : 0, avg: null };
+    }
+    // 2026-27 items
+    if (sc.kind === 'result') {           // each course full (90%+, or at / above the university average) / half (75-89%) / 0; the average of the courses
+      const f = rows.map(r => { const p = parseFloat(val(r, sc.field)), u = parseFloat(val(r, sc.avg)); return !isFinite(p) ? null : p >= 90 || (isFinite(u) && p >= u) ? 1 : p >= 75 ? 0.5 : 0; }).filter(x => x != null);
+      return { marks: f.length ? h2(ind.max * f.reduce((a, b) => a + b, 0) / f.length) : 0, avg: null };
+    }
+    if (sc.kind === 'ratio') {            // share of the counted (slow learners who improved): full / half / 0
+      const n = rows.reduce((a, r) => a + (parseFloat(val(r, sc.num)) || 0), 0), d = rows.reduce((a, r) => a + (parseFloat(val(r, sc.den)) || 0), 0), p = d > 0 ? Math.min(n, d) / d * 100 : null;
+      return { marks: p == null ? 0 : p >= sc.full ? sc.max : p >= sc.half ? half(sc.max) : 0, avg: null };
+    }
+    if (sc.kind === 'scale') {            // the average score on the scale, as marks out of the item maximum
+      const v = rows.map(r => parseFloat(val(r, sc.field))).filter(x => isFinite(x));
+      return { marks: v.length ? h2(ind.max * Math.min(sc.of, v.reduce((a, b) => a + b, 0) / v.length) / sc.of) : 0, avg: null };
+    }
+    if (sc.kind === 'goal') {             // the total (of a field, or the number of rows) against the target: reached = full, part of it = half
+      const t = sc.field ? rows.reduce((a, r) => a + (parseFloat(val(r, sc.field)) || 0), 0) : rows.length;
+      return { marks: t >= sc.target ? ind.max : t > 0 ? half(ind.max) : 0, avg: null };
+    }
+    if (sc.kind === 'project') {          // amounts against the target, plus PI / Co-PI marks per project by its amount (slide 8)
+      const amt = r => parseFloat(val(r, sc.field)) || 0, t = rows.reduce((a, r) => a + amt(r), 0), tier = a => (a > 500000 ? 2 : a > 100000 ? 1 : 0);
+      const extra = rows.reduce((a, r) => a + ({ PI: [1, 2, 4], 'Co-PI': [0.5, 1, 2] }[val(r, sc.role)] || [0, 0, 0])[tier(amt(r))], 0);
+      return { marks: h2((t >= sc.target ? ind.max : t > 0 ? half(ind.max) : 0) + (t > 0 ? extra : 0)), avg: null };
     }
     if (sc.kind === 'parts') {            // sections made of several lists: the marks of the parts are added
       let marks = 0;
@@ -293,10 +452,14 @@
 
   // Everything marked * is compulsory. Returns what is still missing as [{id, text}] (id = the page section to jump to); [] = ready to export.
   function problems(data) {
-    const out = [], add = (id, text) => out.push({ id, text }), p1 = data.p1 || {}, p3 = data.p3 || {};
+    const out = [], add = (id, text) => out.push({ id, text }), p1 = data.p1 || {}, p3 = data.p3 || {}, inds = indOf(data);
     for (const [k, l] of [['name', 'Name'], ['designation', 'Designation'], ['dept', 'Department'], ['workload', 'Workload (hrs/week)'], ['courses', 'Courses handled'], ['duties', 'Other approved duties']])
       if (k === 'dept' ? !deptOf(p1.dept) : !String(p1[k] || '').trim()) add('part1', 'Part I – ' + l);
-    indProblems(IND, data, add);
+    if (inds === IND) indProblems(IND, data, add);
+    else {   // 2026-27: an item not done is simply 0; a row started but not finished is pointed out; the mandatory items must be answered
+      for (const ind of inds) if (rowsOf(ind, (data.ind || {})[ind.code]).some(r => started(r) && !complete(ind, r))) add('ind-' + ind.code, ind.code + ' ' + ind.title + ' – a row has an empty or invalid field (fill it in or remove it)');
+      for (const g of GATES) if (!g.auto && !['Yes', 'No'].includes((data.gates || {})[g.key])) add('gates', 'Mandatory items – ' + g.label);
+    }
     for (const [b, l] of [['dept', 'Department'], ['clg', 'College']])
       if (!String(((p3.next || {})[b]) || '').trim()) add('part3', 'Part III – Planned contribution for the next academic year – ' + l);
     if (!data.declared) add('part5', 'Part V – tick the declaration');
@@ -311,7 +474,7 @@
   const KINDS = ['staff', 'hod', 'vp', 'principal', 'po', 'pc', 'librarian', 'pd'];
   const markOf = (data, lv, ind) => { const m = ((((data || {})[lv] || {}).ind || {})[ind.code] || {}).marks; return m === '' || m == null || isNaN(+m) ? null : Math.min(Math.max(+m, 0), ind.max); };
   // rows[code] = { self, hod, principal, secretary, final }; after = the total after each level (after.hod = total once the HoD's marks count)
-  function totals(data, inds = IND) {
+  function totals(data, inds = indOf(data)) {
     const dom = {}, rows = {}, after = Object.fromEntries(['self', ...LEVELS].map(l => [l, 0])); let self = 0, final = 0;
     for (const ind of inds) {
       const r = rows[ind.code] = { self: score(ind, (data.ind || {})[ind.code]).marks };
@@ -328,7 +491,7 @@
   //   changes  – every section a reviewer changed: { code, title, level, before, after, change, remark } (before = the mark just before that level)
   //   levels   – per reviewer who changed something: { level, before, after, change, sections: [codes] } (totals before and after their changes)
   //   overall  – { before: self total, after: final total, change }
-  function deviation(data, inds = IND) {
+  function deviation(data, inds = indOf(data)) {
     const t = totals(data, inds), changes = [], levels = [];
     let prevLv = 'self';
     for (const lv of LEVELS) {
@@ -367,8 +530,29 @@
     return hi === lo ? { strong: [], weak: [] } : { strong: s.filter(x => x.share === hi), weak: s.filter(x => x.share === lo) };
   }
 
+  // 2026-27: the mandatory items of an appraisal: [{ key, label, auto, staff, hod, ok }]. The faculty answers the first three, the HoD confirms
+  // them (review notes 'gate:<key>', which win); the last two follow from the final marks. notes = { 'gate:classes': { answer } }.
+  function gatesOf(data, notes = {}, t = totals(data)) {
+    const inds = indOf(data), catV = inds.filter(i => i.domain === 'V' && t.rows[i.code].final > 0).length, need = Math.min(3, inds.filter(i => i.domain === 'V').length), ph = inds.find(i => i.phd);
+    return GATES.filter(g => !g.only || g.only === data.tpl).map(g => {
+      if (g.key === 'catV') return { ...g, ok: catV >= need, staff: catV + ' done' };
+      if (g.key === 'phd') return { ...g, ok: !!ph && t.rows[ph.code].final > 0, staff: ph && t.rows[ph.code].final > 0 ? 'Yes' : 'No' };
+      const staff = (data.gates || {})[g.key] || '', hod = ((notes['gate:' + g.key]) || {}).answer || '';
+      return { ...g, staff, hod, ok: (hod || staff) === 'Yes' };
+    });
+  }
+  // 2026-27: the outcome band of a semester. Below 60 = Falls short, 60-79 = Meets, 80+ = Exceeds (which also needs half of the Research &
+  // Guidance marks); any mandatory item missed = Falls short whatever the score. null for a 2025-26 form.
+  const BANDS = ['Falls short', 'Meets', 'Exceeds'];
+  function outcome(data, notes = {}) {
+    if (indOf(data) === IND) return null;
+    const t = totals(data), gates = gatesOf(data, notes, t), missed = gates.filter(g => !g.ok), res = t.dom.II || { max: 0, final: 0 };
+    const band = missed.length || t.final < 60 ? 'Falls short' : t.final >= 80 && res.final >= res.max / 2 ? 'Exceeds' : 'Meets';
+    return { band, total: t.final, gates, missed: missed.map(g => g.label), research: { marks: res.final, max: res.max } };
+  }
+
   // Ordered proof list: only rows with a file get a number (A1-01, A1-02 ... no gaps), in filing order A1..E4.
-  function proofs(data, inds = IND) {
+  function proofs(data, inds = indOf(data)) {
     const list = [];
     for (const ind of inds) {
       const d = (data.ind || {})[ind.code] || {}; let n = 0;
@@ -378,6 +562,6 @@
     return list;
   }
 
-  const api = { DEPARTMENTS, deptOf, maxMB, MAX_MB_ANY, YEAR, YEAR_LABEL, YEAR_FULL, IND, DOMAINS, CHECKS, LEVELS, ROLES, KINDS, pad, score, totals, deviation, strengths, HEAT, heatOf, REPORT_SORTS, sortReport, reportStatus, proofs, problems, problemsFor, when, entryLines, hasProof, rowsOf, rowText, rowDate, normPeriod, isPeriod, parseDate, complete, started, groupOf, val };
+  const api = { CATEGORIES, DESIGNATIONS, NEW, GATES, CHECKS_NEW, PERIODS, periodOf, periodById, isNewYear, indOf, domainsOf, gatesOf, outcome, BANDS, DEPARTMENTS, deptOf, maxMB, MAX_MB_ANY, YEAR, YEAR_LABEL, YEAR_FULL, IND, DOMAINS, CHECKS, LEVELS, ROLES, KINDS, pad, score, totals, deviation, strengths, HEAT, heatOf, REPORT_SORTS, sortReport, reportStatus, proofs, problems, problemsFor, when, entryLines, hasProof, rowsOf, rowText, rowDate, normPeriod, isPeriod, parseDate, complete, started, groupOf, val };
   if (typeof module !== 'undefined') module.exports = api; else root.CFG = api;
 })(typeof window !== 'undefined' ? window : globalThis);

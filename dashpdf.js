@@ -91,30 +91,32 @@ function buildDashboard(D, o) {
       card(D.scope === 'dept' ? D.dept : 'Whole college', 20, (x, y) => { font(9, false, MUTED); txt('No submitted appraisals yet.', x, y); return 14; });
     } else if (D.scope === 'dept') {
       tiles([[String(D.count), `submitted appraisals in ${D.dept}`], [r1(D.self), 'average self score (out of 100)', D.self], [r1(D.final), 'average final score after review', D.final]]);
-      card('Domain-wise average (% of the maximum)', 130 + keyH(5), (x, y) => columns(D.domains.map(d => ({ label: d.key, value: d.share, text: pct(d.share) })), x, y)
+      const outcomes = () => card('Outcome (after review)', D.outcomes.length * 16, (x, y) => hbars(D.outcomes.map(o => ({ label: o.label, share: o.value / D.count * 100, text: `${o.value} of ${D.count} staff` })), x, y));
+      card(D.newYear ? 'Category-wise average (% of the maximum)' : 'Domain-wise average (% of the maximum)', 130 + keyH(5), (x, y) => columns(D.domains.map(d => ({ label: d.key, value: d.share, text: pct(d.share) })), x, y)
         + 6 + key(D.domains.map(d => [d.key, `${d.title} (${r1(d.avg)} / ${d.max})`]), x, y + 136));
       const sw = [...D.strongest.map(s => ['Strongest', '#0ca30c', s]), ...D.weakest.map(s => ['Weakest', '#fab219', s])];
-      card('Strongest and weakest sections', Math.max(1, sw.length) * 26, (x, y) => {
+      card(D.newYear ? 'Strongest and weakest categories' : 'Strongest and weakest sections', Math.max(1, sw.length) * 26, (x, y) => {
         if (!sw.length) { font(9, false, MUTED); txt('All sections are level.', x, y); return 14; }
         sw.forEach(([what, color, s], i) => { const yy = y + i * 26; doc.rect(x, yy, 3, 22).fill(color); font(14, true); txt(pct(s.share), x + 10, yy + 3, { width: 50 });
           font(7.5, false, MUTED); txt(what, x + 64, yy, { width: 80 }); font(9, true); txt(`${s.code} ${s.title}`, x + 64, yy + 10, { width: IW - 200, ellipsis: true }); font(8, false, MUTED); txt(`${r1(s.avg)} of ${s.max} marks on average`, x + IW - 130, yy + 10, { width: 130, align: 'right' }); });
         return sw.length * 26;
       });
-      card('Section-wise average (% of the maximum)', 130 + keyH(D.sections.length), (x, y) => columns(D.sections.map(s => ({ label: s.code, value: s.share, text: pct(s.share) })), x, y)
+      if (D.newYear) outcomes();
+      else card('Section-wise average (% of the maximum)', 130 + keyH(D.sections.length), (x, y) => columns(D.sections.map(s => ({ label: s.code, value: s.share, text: pct(s.share) })), x, y)
         + 6 + key(D.sections.map(s => [s.code, `${s.title} (${r1(s.avg)} / ${s.max})`]), x, y + 136));
       const removed = D.sections.filter(s => s.removed);
-      card('Sections removed (nothing to claim)', removed.length ? removed.length * 16 : 14, (x, y) => removed.length
+      if (!D.newYear) card('Sections removed (nothing to claim)', removed.length ? removed.length * 16 : 14, (x, y) => removed.length
         ? hbars(removed.map(s => ({ label: `${s.code} ${s.title}`, share: s.removed / D.count * 100, text: `${s.removed} of ${D.count} staff` })), x, y)
         : (font(9, false, MUTED), txt('No staff member removed a section: every section was claimed.', x, y), 14));
       const dMax = Math.max(...D.designations.map(d => d.count));
       card('Designation-wise', D.designations.length * 16, (x, y) => hbars(D.designations.map(d => ({ label: d.name, share: d.count / dMax * 100, text: `${d.count} staff · avg ${r1(d.final)}` })), x, y));
-      card('University results (A1)', 46, (x, y) => {
+      card(`University results (${D.results.code})`, 46, (x, y) => {
         if (D.results.passPct == null) { font(9, false, MUTED); txt('No university results given yet.', x, y); return 14; }
         font(24, true); txt(`${D.results.passPct}%`, x, y); doc.rect(x, y + 30, IW, 8).fill(TRACK); doc.rect(x, y + 30, IW * Math.min(1, D.results.passPct / 100), 8).fill(BLUE);
         font(8, false, MUTED); txt(`average pass % of the subjects handled, from ${D.results.staff} staff member${D.results.staff > 1 ? 's' : ''}`, x, y + 42); return 52;
       });
       const days = (D.work.find(w => w.label === 'FDP / STTP days') || {}).value || 0, work = D.work.filter(w => w.label !== 'FDP / STTP days').sort((a, b) => b.value - a.value), wMax = Math.max(1, ...work.map(w => w.value));
-      card('Work done (entries in the appraisals)', work.length * 16, (x, y) => hbars(work.map(w => ({ label: w.label, share: w.value / wMax * 100, text: w.label === 'FDP / STTP attended' ? `${w.value} · ${days} days` : String(w.value) })), x, y));
+      if (!D.newYear) card('Work done (entries in the appraisals)', work.length * 16, (x, y) => hbars(work.map(w => ({ label: w.label, share: w.value / wMax * 100, text: w.label === 'FDP / STTP attended' ? `${w.value} · ${days} days` : String(w.value) })), x, y));
     } else {
       tiles([[String(D.count), 'submitted staff appraisals'], [r1(D.self), 'average self score (out of 100)', D.self], [r1(D.final), 'average final score after review', D.final],
         [`${D.ranking.length} / ${C.DEPARTMENTS.length}`, 'departments with submissions', D.ranking.length / C.DEPARTMENTS.length * 100]]);
@@ -131,7 +133,8 @@ function buildDashboard(D, o) {
       });
       card('Top 10 staff (final score out of 100)', D.top.length * 16, (x, y) => hbars(D.top.map(t => ({ label: `${t.rank}. ${t.name} (${t.dept})`, share: t.final, text: r1(t.final) })), x, y));
       const depts = D.depts.filter(d => d.count), n = D.sections.length;
-      card('Department × section (% of the maximum)', (depts.length + 1) * 18 + 24 + keyH(n), (x, y) => {
+      if (D.newYear) card('Outcome (after review)', D.outcomes.length * 16, (x, y) => hbars(D.outcomes.map(o => ({ label: o.label, share: o.value / D.count * 100, text: `${o.value} of ${D.count} staff` })), x, y));
+      card(D.newYear ? 'Department × category (% of the maximum)' : 'Department × section (% of the maximum)', (depts.length + 1) * 18 + 24 + keyH(n), (x, y) => {
         const dw = 70, cw = (IW - dw) / n; font(8, true, MUTED); txt('Department', x, y + 4, { width: dw });
         D.sections.forEach((s, i) => txt(s.code, x + dw + i * cw, y + 4, { width: cw, align: 'center' }));
         depts.forEach((d, r) => {
@@ -144,7 +147,7 @@ function buildDashboard(D, o) {
         C.HEAT.forEach((b, i) => { const lab = `${['0-19', '20-39', '40-59', '60-79', '80-100'][i]}% ${b.label}`; doc.rect(xx, yy, 9, 9).fill(b.color); font(7.5, false, MUTED); txt(lab, xx + 12, yy + 1); xx += doc.widthOfString(plain(lab)) + 26; });
         return 18 + depts.length * 18 + 24 + key(D.sections.map(s => [s.code, s.title]), x, yy + 16);
       });
-      card('Domain-wise average for the college (% of the maximum)', 130 + keyH(5), (x, y) => columns(D.domains.map(d => ({ label: d.key, value: d.share, text: pct(d.share) })), x, y)
+      card(D.newYear ? 'Category-wise average for the college (% of the maximum)' : 'Domain-wise average for the college (% of the maximum)', 130 + keyH(5), (x, y) => columns(D.domains.map(d => ({ label: d.key, value: d.share, text: pct(d.share) })), x, y)
         + 6 + key(D.domains.map(d => [d.key, `${d.title} (${r1(d.avg)} / ${d.max})`]), x, y + 136));
       const L2 = D.leaders, parts = STAGES.map(([k, l, c]) => [l, c, L2.filter(x => x.status === k).length]).filter(p => p[2]);
       card('HoD, Vice Principal, Principal and officer appraisals', 34 + (L2.length + 1) * 16, (x, y) => {

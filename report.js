@@ -7,8 +7,8 @@ const PW = 841.89, PH = 595.28, L = 32, W = PW - 2 * L, BOTTOM = PH - 40;
 const plain = s => String(s ?? '').replace(/[−–—]/g, m => (m === '−' ? '-' : '–')).replace(/→/g, '->').replace(/[^\n\x20-\x7E\xA0-\xFF–‘’“”•…]/g, '?');
 const r1 = x => Math.round(x * 10) / 10, sign = n => (n > 0 ? '+' + r1(n) : n < 0 ? '-' + r1(-n) : '0');
 
-// r = { title, subtitle, by, summary: [[label, value]...], note, rows: [{ code, name, designation, status, self, final, weak: [..], strong: [..] }] }
-// (self = null: not submitted yet)
+// r = { title, subtitle, by, summary: [[label, value]...], note, newYear, rows: [{ code, name, designation, status, self, final, weak: [..], strong: [..],
+// outcome, annual }] } (self = null: not submitted yet; newYear = 2026-27 staff report: Outcome and Year columns)
 function buildReport(r) {
   return new Promise((resolve, reject) => {
     const doc = new PDFKit({ size: 'A4', layout: 'landscape', margin: L, bufferPages: true, info: { Title: plain(r.title), Author: plain(r.by) } }), bufs = [];
@@ -28,7 +28,8 @@ function buildReport(r) {
     doc.y = by + 52;
 
     // the table: header repeated on every page, rows never split
-    const cols = [['#', 22, 'center'], ['Code', 62], ['Name', 128], ['Status', 70], ['Self', 38, 'right'], ['Final', 38, 'right'], ['Change', 44, 'right'], ['Weaker section', 184], ['Stronger section', 184]];
+    const cols = [['#', 22, 'center'], ['Code', 62], ['Name', 128], ['Status', 70], ['Self', 38, 'right'], ['Final', 38, 'right'], ['Change', 44, 'right'],
+      ...(r.newYear ? [['Outcome', 58], ['Year', 38, 'right']] : []), ['Weaker section', 184], ['Stronger section', 184]];
     const scale = W / cols.reduce((s, c) => s + c[1], 0), w = cols.map(c => c[1] * scale), pad = 4;
     const height = cells => Math.max(18, ...cells.map((c, i) => doc.heightOfString(c, { width: w[i] - 2 * pad }) + 2 * pad));
     const drawRow = (cells, { head = false, shade = false } = {}) => {
@@ -45,9 +46,10 @@ function buildReport(r) {
     };
     const secs = xs => (xs.length ? xs.slice(0, 4).map(s => `${s.code} ${s.title} (${r1(s.marks)}/${s.max})`).join('\n') + (xs.length > 4 ? `\n+${xs.length - 4} more` : '') : '-');
     drawRow(cols.map(c => c[0]), { head: true });
-    if (!r.rows.length) drawRow(['', '', 'No appraisals in this list.', '', '', '', '', '', '']);
+    const extra = x => (r.newYear ? [x.outcome || '-', x.annual == null ? '-' : String(r1(x.annual))] : []);
+    if (!r.rows.length) drawRow(cols.map((c, i) => (i === 2 ? 'No appraisals in this list.' : '')));
     r.rows.forEach((x, k) => drawRow([String(k + 1), x.code, x.name + (x.designation ? '\n' + x.designation : ''), x.status,
-      ...(x.self == null ? ['-', '-', '-', 'Not submitted yet', ''] : [String(r1(x.self)), String(r1(x.final)), sign(x.final - x.self), secs(x.weak), secs(x.strong)])].map(plain), { shade: k % 2 === 1 }));
+      ...(x.self == null ? ['-', '-', '-', ...extra({}), 'Not submitted yet', ''] : [String(r1(x.self)), String(r1(x.final)), sign(x.final - x.self), ...extra(x), secs(x.weak), secs(x.strong)])].map(plain), { shade: k % 2 === 1 }));
 
     // the note under the table
     if (doc.y + 40 > BOTTOM) { doc.addPage(); doc.y = L; }
